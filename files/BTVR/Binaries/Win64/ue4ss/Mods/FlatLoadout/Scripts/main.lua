@@ -1,0 +1,1012 @@
+local TAG = "[FlatLoadout] "
+local function log(s) print(TAG .. tostring(s) .. "\n") end
+
+local IDLE_R = { loc = { X = 52.0, Y = 19.0, Z = -24.0 }, rot = { Pitch = -35.0, Yaw = -8.0, Roll = 0.0 } }
+local IDLE_L = { loc = { X = 52.0, Y = -19.0, Z = -22.0 }, rot = { Pitch = -35.0, Yaw = 8.0, Roll = 0.0 } }
+local PISTOL_R = { loc = { X = 58.0, Y = 11.0, Z = -23.0 }, rot = { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 } }
+local RIFLE_R = { loc = { X = 36.0, Y = 12.0, Z = -21.0 }, rot = { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 } }
+local MELEE_R = { loc = { X = 46.0, Y = 16.0, Z = -20.0 }, rot = { Pitch = -10.0, Yaw = 0.0, Roll = 0.0 } }
+
+local EYE_STAND = 168.0
+local EYE_CROUCH = 112.0
+local SPEED_WALK = 320.0
+local SPEED_SPRINT = 580.0
+local SPEED_CROUCH = 165.0
+
+local LOADOUT = {
+    { prop = "ActorrefSidearm", holster = "HolsterSidearmCRight" },
+    { prop = "ActorrefLongA", holster = "HolsterLongABack" },
+    { prop = "ActorrefLongB", holster = "HolsterLongBLeft" },
+    { prop = "KnifeRef", holster = "HolsterKnife" },
+}
+
+local NAMES = {
+    bp_skel_glock = "Glock",
+    bp_skel_92fs = "92FS",
+    bp_skel_ak = "AK",
+    bp_skelarnew = "AR-10",
+    bp_skel_shotgun = "Shotgun",
+    bp_skel_vector = "Vector",
+    bp_huntingknife_v3 = "Hunting Knife",
+    batbp = "Bat",
+    ballpeenbp = "Ball Peen",
+    brassknucklesbp = "Brass Knuckles",
+    conduitbp = "Conduit",
+    sledgehammerbp = "Sledgehammer",
+    wendigosshankbp = "Shank",
+    screwdrivergoodbp = "Screwdriver",
+    bp_screwdriver_v2 = "Screwdriver",
+    icepickbp_v2 = "Ice Pick",
+    bp_physpipebomb = "Pipe Bomb",
+    dagger = "Dagger",
+}
+
+local RIFLES = { bp_skel_ak = true, bp_skelarnew = true, bp_skel_shotgun = true, bp_skel_vector = true }
+local PISTOLS = { bp_skel_glock = true, bp_skel_92fs = true }
+
+local extras = {}
+local menuOpen = false
+local busy = false
+local current = nil
+local arming = false
+local holdArmedUntil = 0
+local watchHidden = false
+local mode = "idle"
+local crouchToggle = false
+local hooked = false
+local dumped = false
+local lastSig = ""
+local eye = EYE_STAND
+local speed = SPEED_WALK
+local bobT = 0.0
+local bobAmt = 0.0
+local poseR = { loc = { X = IDLE_R.loc.X, Y = IDLE_R.loc.Y, Z = IDLE_R.loc.Z }, rot = { Pitch = IDLE_R.rot.Pitch, Yaw = IDLE_R.rot.Yaw, Roll = 0.0 } }
+local poseL = { loc = { X = IDLE_L.loc.X, Y = IDLE_L.loc.Y, Z = IDLE_L.loc.Z }, rot = { Pitch = IDLE_L.rot.Pitch, Yaw = IDLE_L.rot.Yaw, Roll = 0.0 } }
+local targetR = IDLE_R
+local targetL = IDLE_L
+local leftLocked = nil
+
+local function valid(o)
+    return o ~= nil and o.IsValid ~= nil and o:IsValid()
+end
+
+local function safe(fn)
+    local ok, err = pcall(fn)
+    if not ok then log("error: " .. tostring(err)) end
+end
+
+local function later(ms, fn)
+    ExecuteWithDelay(ms, function() ExecuteInGameThread(function() safe(fn) end) end)
+end
+
+local function now(fn)
+    ExecuteInGameThread(function() safe(fn) end)
+end
+
+local function pawn()
+    local p = FindFirstOf("FPS_VivePawnCharacter_C")
+    if valid(p) then return p end
+    return nil
+end
+
+local function className(o)
+    local ok, n = pcall(function() return o:GetClass():GetFName():ToString() end)
+    if ok and n then return n end
+    return "?"
+end
+
+local function key(o)
+    return (className(o):lower():gsub("_c$", ""))
+end
+
+local function pretty(o)
+    local k = key(o)
+    if NAMES[k] then return NAMES[k] end
+    return (className(o):gsub("_C$", ""):gsub("^[Bb][Pp]_", ""):gsub("BP$", ""):gsub("_", " "))
+end
+
+local function get(p, name)
+    local ok, v = pcall(function() return p[name] end)
+    if ok and valid(v) then return v end
+    return nil
+end
+
+local function same(a, b)
+    return valid(a) and valid(b) and a:GetAddress() == b:GetAddress()
+end
+
+local function isWeapon(o)
+    if not valid(o) then return false end
+    local k = key(o)
+    return NAMES[k] ~= nil or k:find("skel_") ~= nil or k:find("knife") ~= nil
+end
+
+local function lerp(a, b, t) return a + (b - a) * t end
+
+local function dot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+
+local function toLocal(fr, v)
+    return { X = dot(v, fr.F), Y = dot(v, fr.R), Z = dot(v, fr.U) }
+end
+
+local function toWorld(fr, l)
+    return {
+        X = fr.F.X * l.X + fr.R.X * l.Y + fr.U.X * l.Z,
+        Y = fr.F.Y * l.X + fr.R.Y * l.Y + fr.U.Y * l.Z,
+        Z = fr.F.Z * l.X + fr.R.Z * l.Y + fr.U.Z * l.Z,
+    }
+end
+
+local function blend(cur, tgt, t)
+    cur.loc.X = lerp(cur.loc.X, tgt.loc.X, t)
+    cur.loc.Y = lerp(cur.loc.Y, tgt.loc.Y, t)
+    cur.loc.Z = lerp(cur.loc.Z, tgt.loc.Z, t)
+    cur.rot.Pitch = lerp(cur.rot.Pitch, tgt.rot.Pitch, t)
+    cur.rot.Yaw = lerp(cur.rot.Yaw, tgt.rot.Yaw, t)
+    cur.rot.Roll = lerp(cur.rot.Roll, tgt.rot.Roll, t)
+end
+
+local function place(c, pose, snap)
+    c:K2_SetRelativeLocationAndRotation(pose.loc, pose.rot, false, {}, true)
+end
+
+local function heldRight(p)
+    local any = false
+    pcall(function() any = p.RightMotionController:HasGrippedObjects() end)
+    if not any then current = nil return nil end
+    if valid(current) then return current end
+    return get(p, "RighthndGrippedactor")
+end
+
+local function slots(p)
+    local list = {}
+    for _, s in ipairs(LOADOUT) do
+        list[#list + 1] = { actor = get(p, s.prop), holster = s.holster, loadout = true }
+    end
+    local keep = {}
+    for _, a in ipairs(extras) do if valid(a) then keep[#keep + 1] = a end end
+    extras = keep
+    for _, a in ipairs(extras) do
+        if #list >= 9 then break end
+        list[#list + 1] = { actor = a, loadout = false }
+    end
+    return list
+end
+
+local function grip(p, hand, other, sphere, on)
+    p["Trigger Grip Or Drop"](p, hand, other, on, sphere)
+end
+
+local sockErr = {}
+
+local function socketsOf(mesh)
+    local out = {}
+    if not valid(mesh) then return out end
+    local ok, err = pcall(function()
+        local arr = mesh:GetAllSocketNames()
+        local n = #arr
+        for i = 1, n do
+            local e = arr[i]
+            local v = e
+            if type(e) == "userdata" and e.get then v = e:get() end
+            out[#out + 1] = v:ToString()
+        end
+    end)
+    if not ok then
+        local k = tostring(err)
+        if not sockErr[k] then sockErr[k] = true log("socket read failed: " .. k) end
+    end
+    return out
+end
+
+local function componentsOf(actor)
+    local list = {}
+    pcall(function()
+        local cls = StaticFindObject("/Script/Engine.SceneComponent")
+        local arr = actor:K2_GetComponentsByClass(cls)
+        for i = 1, #arr do
+            local e = arr[i]
+            if type(e) == "userdata" and e.get then e = e:get() end
+            if valid(e) then list[#list + 1] = e end
+        end
+    end)
+    return list
+end
+
+local function meshOf(actor)
+    local comps = componentsOf(actor)
+    for _, c in ipairs(comps) do
+        for _, n in ipairs(socketsOf(c)) do
+            if n:sub(1, 6):lower() == "vrgrip" then return c end
+        end
+    end
+    local best, bestN = actor.RootComponent, 0
+    for _, c in ipairs(comps) do
+        local list = socketsOf(c)
+        local handish = false
+        for _, n in ipairs(list) do if n:lower():find("hand_") or n:lower():find("watch") then handish = true end end
+        if not handish and #list > bestN then best, bestN = c, #list end
+    end
+    return best
+end
+
+local function findSocket(mesh, prefixes)
+    local list = socketsOf(mesh)
+    for _, pre in ipairs(prefixes) do
+        for _, s in ipairs(list) do
+            if s:sub(1, #pre):lower() == pre:lower() then return s end
+        end
+    end
+    return nil
+end
+
+local function alignSocketTo(actor, mesh, sock, worldLoc)
+    pcall(function() actor:K2_DetachFromActor(1, 1, 1) end)
+    local al = actor:K2_GetActorLocation()
+    local off = { X = 0, Y = 0, Z = 0 }
+    if sock then
+        local sl = mesh:GetSocketLocation(FName(sock))
+        off = { X = al.X - sl.X, Y = al.Y - sl.Y, Z = al.Z - sl.Z }
+    end
+    actor:K2_SetActorLocation({ X = worldLoc.X + off.X, Y = worldLoc.Y + off.Y, Z = worldLoc.Z + off.Z }, false, {}, true)
+end
+
+local function holsterFor(p, actor)
+    for _, s in ipairs(slots(p)) do
+        if s.loadout and same(s.actor, actor) then return get(p, s.holster) end
+    end
+    return nil
+end
+
+local aimFix = {}
+local aim = nil
+
+local function finite(v) return v == v and v ~= math.huge and v ~= -math.huge end
+
+local function barrelAxis(mesh, prim)
+    local muzzle = findSocket(mesh, { "Muzzle", "Barrel", "Bullet" })
+    if not muzzle or not prim then return "F", 1 end
+    local m = mesh:GetSocketLocation(FName(muzzle))
+    local g = mesh:GetSocketLocation(FName(prim))
+    local d = { X = m.X - g.X, Y = m.Y - g.Y, Z = m.Z - g.Z }
+    local best, sign, bv = "F", 1, 0
+    for _, ax in ipairs({ { "F", mesh:GetForwardVector() }, { "R", mesh:GetRightVector() }, { "U", mesh:GetUpVector() } }) do
+        local v = dot(d, ax[2])
+        if math.abs(v) > bv then best, sign, bv = ax[1], (v >= 0 and 1 or -1), math.abs(v) end
+    end
+    return best, sign
+end
+
+local function axisVec(mesh, axis, sign)
+    local v
+    if axis == "R" then v = mesh:GetRightVector() elseif axis == "U" then v = mesh:GetUpVector() else v = mesh:GetForwardVector() end
+    return { X = v.X * sign, Y = v.Y * sign, Z = v.Z * sign }
+end
+
+local function vnorm(v)
+    local l = math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
+    if l < 1e-6 then return nil end
+    return { X = v.X / l, Y = v.Y / l, Z = v.Z / l }
+end
+
+local function vcross(a, b)
+    return { X = a.Y * b.Z - a.Z * b.Y, Y = a.Z * b.X - a.X * b.Z, Z = a.X * b.Y - a.Y * b.X }
+end
+
+local function frameOfComp(c)
+    local f, r, u = c:GetForwardVector(), c:GetRightVector(), c:GetUpVector()
+    return { F = { X = f.X, Y = f.Y, Z = f.Z }, R = { X = r.X, Y = r.Y, Z = r.Z }, U = { X = u.X, Y = u.Y, Z = u.Z } }
+end
+
+local function upAxisVec(mesh, axis)
+    local v
+    if axis == "U" then v = mesh:GetForwardVector() else v = mesh:GetUpVector() end
+    return { X = v.X, Y = v.Y, Z = v.Z }
+end
+
+function solveAim(actor)
+    local p = pawn()
+    if not p or not aim or not same(aim.actor, actor) or not same(current, actor) then return end
+    local ctrl = p.RightMotionController
+    local cam = p.VRReplicatedCamera
+    local hf = frameOfComp(ctrl)
+    local cf = frameOfComp(cam)
+    local b = axisVec(aim.mesh, aim.axis, aim.sign)
+    local u = upAxisVec(aim.mesh, aim.axis)
+    local a1 = vnorm(toLocal(hf, b))
+    local ul = toLocal(hf, u)
+    if not a1 then return end
+    local d = dot(ul, a1)
+    local a2 = vnorm({ X = ul.X - a1.X * d, Y = ul.Y - a1.Y * d, Z = ul.Z - a1.Z * d })
+    if not a2 then return end
+    local a3 = vcross(a1, a2)
+    local b1 = cf.F
+    local b2 = cf.U
+    local b3 = vcross(b1, b2)
+    local function apply(v)
+        local c1, c2, c3 = dot(a1, v), dot(a2, v), dot(a3, v)
+        return { X = b1.X * c1 + b2.X * c2 + b3.X * c3, Y = b1.Y * c1 + b2.Y * c2 + b3.Y * c3, Z = b1.Z * c1 + b2.Z * c2 + b3.Z * c3 }
+    end
+    local wf = apply({ X = 1, Y = 0, Z = 0 })
+    local wu = apply({ X = 0, Y = 0, Z = 1 })
+    local rf = toLocal(cf, wf)
+    local ru = toLocal(cf, wu)
+    if not valid(kml) then kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+    local r = kml:MakeRotFromXZ(rf, ru)
+    if not (r.Pitch == r.Pitch and r.Yaw == r.Yaw and r.Roll == r.Roll) then return end
+    aim.rot = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }
+    aimFix[aim.k] = aim.rot
+    poseR.rot = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }
+    log(string.format("aim solved %s pitch %.1f yaw %.1f roll %.1f", aim.k, r.Pitch, r.Yaw, r.Roll))
+end
+
+local function poseFor(actor)
+    local k = key(actor)
+    if RIFLES[k] then return "rifle", RIFLE_R end
+    if PISTOLS[k] then return "pistol", PISTOL_R end
+    return "melee", MELEE_R
+end
+
+local function putAway(p, actor)
+    if leftLocked then
+        pcall(function() grip(p, p.LeftMotionController, p.RightMotionController, p.GrabSphereLeft, false) end)
+        leftLocked = nil
+    end
+    local h = holsterFor(p, actor)
+    p.GripHeld_R = false
+    holdArmedUntil = os.clock() + 0.4
+    current = nil
+    grip(p, p.RightMotionController, p.LeftMotionController, p.GrabSphereRight, false)
+    if h then
+        later(40, function()
+            if valid(actor) and valid(h) then
+                pcall(function() actor.RootComponent:SetSimulatePhysics(false) end)
+                actor:K2_AttachToComponent(h, FName("None"), 2, 2, 1, false)
+            end
+        end)
+    end
+    mode = "idle"
+    targetR = IDLE_R
+    targetL = IDLE_L
+    aim = nil
+end
+
+local function handsArmed()
+    return valid(current) or arming or os.clock() < holdArmedUntil
+end
+
+local function pinNow(p)
+    local w = get(p, "WatchRef")
+    if w then pcall(function() w:SetActorHiddenInGame(true) end) watchHidden = true end
+    for _, n in ipairs({ "GraspingHandRight", "GraspingHandLeft" }) do
+        local h = get(p, n)
+        if h then
+            pcall(function() h:SetActorEnableCollision(false) end)
+            pcall(function() h.RootComponent:SetAllPhysicsLinearVelocity({ X = 0.0, Y = 0.0, Z = 0.0 }, false) end)
+            pcall(function() h.RootComponent:SetSimulatePhysics(false) end)
+            pcall(function() h:SetActorHiddenInGame(true) end)
+        end
+    end
+end
+
+local function takeOut(p, actor)
+    arming = true
+    pinNow(p)
+    local m, pose = poseFor(actor)
+    mode = m
+    targetR = pose
+    poseR = { loc = { X = pose.loc.X, Y = pose.loc.Y, Z = pose.loc.Z }, rot = { Pitch = pose.rot.Pitch, Yaw = pose.rot.Yaw, Roll = pose.rot.Roll } }
+    place(p.RightMotionController, poseR)
+    local mesh = meshOf(actor)
+    local socks = socketsOf(mesh)
+    log(pretty(actor) .. " mesh " .. className(mesh) .. " comps " .. #componentsOf(actor) .. " sockets: " .. table.concat(socks, ", "))
+    local prim = findSocket(mesh, { "VRGripRP", "VRGripP", "VRGrip", "Grip" })
+    later(30, function()
+        local q = pawn()
+        if not q or not valid(actor) then arming = false return end
+        local R = q.RightMotionController
+        alignSocketTo(actor, mesh, prim, q.GrabSphereRight:K2_GetComponentLocation())
+        grip(q, R, q.LeftMotionController, q.GrabSphereRight, true)
+        local how = "game"
+        if not R:HasGrippedObjects() then
+            how = "direct"
+            pcall(function()
+                local ident = { Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 }, Translation = { X = 0.0, Y = 0.0, Z = 0.0 }, Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 } }
+                if prim then
+                    R:GripObjectByInterface(actor, ident, true, FName(prim), FName("None"), true)
+                else
+                    R:GripObjectByInterface(actor, actor:GetTransform(), false, FName("None"), FName("None"), false)
+                end
+            end)
+        end
+        arming = false
+        if not R:HasGrippedObjects() then
+            log("could not grip " .. pretty(actor) .. ", sending it back")
+            local h = holsterFor(q, actor)
+            if h then actor:K2_AttachToComponent(h, FName("None"), 2, 2, 1, false) end
+            mode = "idle"
+            targetR = IDLE_R
+            return
+        end
+        log("grip method " .. how)
+        q.GripHeld_R = true
+        current = actor
+        do
+            local ax, sg = barrelAxis(mesh, prim)
+            aim = { actor = actor, mesh = mesh, axis = ax, sign = sg, k = key(actor), base = pose }
+            later(80, function() solveAim(actor) end)
+        end
+        log("took out " .. pretty(actor) .. " via " .. tostring(prim) .. " gripped=" .. tostring(q.RightMotionController:HasGrippedObjects()))
+    end)
+end
+
+local function renderMenu(p)
+    local held = heldRight(p)
+    local lines = { "LOADOUT" }
+    for i, s in ipairs(slots(p)) do
+        if valid(s.actor) then
+            lines[#lines + 1] = i .. "  " .. pretty(s.actor) .. (same(held, s.actor) and "  <" or "")
+        end
+    end
+    if #lines == 1 then lines[#lines + 1] = "empty" end
+    p:TextMessage(FText(table.concat(lines, "<br>")), 600.0)
+end
+
+local function closeMenu(p)
+    menuOpen = false
+    p:TextMessage(FText(" "), 0.05)
+end
+
+local function equip(i)
+    if busy then return end
+    local p = pawn()
+    if not p then return end
+    local s = slots(p)[i]
+    if menuOpen then closeMenu(p) end
+    if not s or not valid(s.actor) then return end
+    busy = true
+    local held = heldRight(p)
+    if valid(held) then
+        local was = same(held, s.actor)
+        putAway(p, held)
+        if was then busy = false return end
+        later(160, function()
+            local q = pawn()
+            if q and valid(s.actor) then takeOut(q, s.actor) end
+            busy = false
+        end)
+    else
+        takeOut(p, s.actor)
+        later(200, function() busy = false end)
+    end
+end
+
+local prevCam = nil
+
+
+local function camFrame(cam)
+    local c = cam:K2_GetComponentLocation()
+    local f = cam:GetForwardVector()
+    local r = cam:GetRightVector()
+    local u = cam:GetUpVector()
+    return { C = { X = c.X, Y = c.Y, Z = c.Z }, F = { X = f.X, Y = f.Y, Z = f.Z }, R = { X = r.X, Y = r.Y, Z = r.Z }, U = { X = u.X, Y = u.Y, Z = u.Z } }
+end
+
+
+local kml = nil
+
+local function yawOf(f) return math.deg(math.atan(f.Y, f.X)) end
+
+local function wrap(d)
+    while d > 180 do d = d - 360 end
+    while d < -180 do d = d + 360 end
+    return d
+end
+
+local function shift(comp, setter, a, b)
+    local pos = comp:K2_GetComponentLocation()
+    local rel = toLocal(a, { X = pos.X - a.C.X, Y = pos.Y - a.C.Y, Z = pos.Z - a.C.Z })
+    local w = toWorld(b, rel)
+    local np = { X = b.C.X + w.X, Y = b.C.Y + w.Y, Z = b.C.Z + w.Z }
+    local hf = comp:GetForwardVector()
+    local hu = comp:GetUpVector()
+    local nf = toWorld(b, toLocal(a, { X = hf.X, Y = hf.Y, Z = hf.Z }))
+    local nu = toWorld(b, toLocal(a, { X = hu.X, Y = hu.Y, Z = hu.Z }))
+    if not valid(kml) then kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+    local r = kml:MakeRotFromXZ(nf, nu)
+    setter(np, { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll })
+end
+
+local function carryHand(hand, a, b)
+    if not valid(hand) then return end
+    local body = get(hand, "RootPhysics") or hand.RootComponent
+    if not valid(body) then return end
+    shift(body, function(np, nr) body:K2_SetWorldLocationAndRotation(np, nr, false, {}, true) end, a, b)
+end
+
+local function carryActor(actor, a, b)
+    if not valid(actor) then return end
+    local root = actor.RootComponent
+    if not valid(root) then return end
+    local sim = false
+    pcall(function() sim = root:IsSimulatingPhysics(FName("None")) end)
+    if not sim then return end
+    shift(root, function(np, nr) actor:K2_SetActorLocationAndRotation(np, nr, false, {}, true) end, a, b)
+end
+
+local lockLog = {}
+local restored = {}
+
+local pinned = {}
+local rest = {}
+local restCount = {}
+
+local function ctrlFrame(ctrl)
+    local fr = frameOfComp(ctrl)
+    local c = ctrl:K2_GetComponentLocation()
+    fr.C = { X = c.X, Y = c.Y, Z = c.Z }
+    return fr
+end
+
+local function sampleRest(propName, root, ctrl, still)
+    if not still then restCount[propName] = 0 return end
+    local av = nil
+    pcall(function() av = root:GetPhysicsAngularVelocityInDegrees(FName("None")) end)
+    if av and (math.abs(av.X) + math.abs(av.Y) + math.abs(av.Z)) > 8 then restCount[propName] = 0 return end
+    restCount[propName] = (restCount[propName] or 0) + 1
+    if restCount[propName] < 30 then return end
+    local cf = ctrlFrame(ctrl)
+    local hp = root:K2_GetComponentLocation()
+    local hf, hu = root:GetForwardVector(), root:GetUpVector()
+    local newRest = {
+        pos = toLocal(cf, { X = hp.X - cf.C.X, Y = hp.Y - cf.C.Y, Z = hp.Z - cf.C.Z }),
+        f = toLocal(cf, { X = hf.X, Y = hf.Y, Z = hf.Z }),
+        u = toLocal(cf, { X = hu.X, Y = hu.Y, Z = hu.Z }),
+    }
+    local first = rest[propName] == nil
+    rest[propName] = newRest
+    restCount[propName] = 0
+    if first then log(propName .. " rest pose learned") end
+end
+
+local function snapToRest(propName, root, ctrl)
+    local r = rest[propName]
+    if not r then return false end
+    local cf = ctrlFrame(ctrl)
+    local wp = toWorld(cf, r.pos)
+    local wf = toWorld(cf, r.f)
+    local wu = toWorld(cf, r.u)
+    if not valid(kml) then kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+    local rot = kml:MakeRotFromXZ(wf, wu)
+    root:K2_SetWorldLocationAndRotation({ X = cf.C.X + wp.X, Y = cf.C.Y + wp.Y, Z = cf.C.Z + wp.Z }, { Pitch = rot.Pitch, Yaw = rot.Yaw, Roll = rot.Roll }, false, {}, true)
+    return true
+end
+
+local function driveHand(p, propName, ctrl, dt, a, b, armed, still)
+    local h = get(p, propName)
+    if not h then return end
+    local root = h.RootComponent
+    if not valid(root) then return end
+    if armed then
+        if not pinned[propName] then
+            pinned[propName] = true
+            pcall(function() h:SetActorHiddenInGame(true) end)
+            pcall(function() h:SetActorEnableCollision(false) end)
+            pcall(function() root:SetAllPhysicsLinearVelocity({ X = 0.0, Y = 0.0, Z = 0.0 }, false) end)
+            pcall(function() root:SetSimulatePhysics(false) end)
+            local snapped = false
+            pcall(function() snapped = snapToRest(propName, root, ctrl) end)
+            pcall(function() h:K2_AttachToComponent(ctrl, FName("None"), 1, 1, 1, false) end)
+            log(propName .. " pinned while armed" .. (snapped and " in rest pose" or ""))
+        end
+        return
+    end
+    pcall(sampleRest, propName, root, ctrl, still)
+    if pinned[propName] then
+        pinned[propName] = nil
+        pcall(function() h:SetActorHiddenInGame(false) end)
+        pcall(function() h:SetActorEnableCollision(true) end)
+        pcall(function() h:K2_DetachFromActor(1, 1, 1) end)
+        pcall(function() root:SetSimulatePhysics(true) end)
+        log(propName .. " back to physics")
+    end
+    if not restored[propName] then
+        restored[propName] = true
+        local parent = nil
+        pcall(function() parent = root:GetAttachParent() end)
+        if valid(parent) then pcall(function() h:K2_DetachFromActor(1, 1, 1) end) end
+        pcall(function() root:SetSimulatePhysics(true) end)
+        log(propName .. " physics on, velocity drive")
+    end
+    local sim = false
+    pcall(function() sim = root:IsSimulatingPhysics(FName("None")) end)
+    local tl = ctrl:K2_GetComponentLocation()
+    local cl = root:K2_GetComponentLocation()
+    local dx, dy, dz = tl.X - cl.X, tl.Y - cl.Y, tl.Z - cl.Z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if not sim or dist > 60 then
+        root:K2_SetWorldLocation({ X = tl.X, Y = tl.Y, Z = tl.Z }, false, {}, true)
+        if sim then root:SetAllPhysicsLinearVelocity({ X = 0.0, Y = 0.0, Z = 0.0 }, false) end
+        return
+    end
+    local inv = 1.0 / math.max(dt, 1.0 / 240.0)
+    local vx, vy, vz = dx * inv, dy * inv, dz * inv
+    local vm = math.sqrt(vx * vx + vy * vy + vz * vz)
+    if not (vm == vm) then return end
+    if vm > 2500 then
+        local k = 2500 / vm
+        vx, vy, vz = vx * k, vy * k, vz * k
+    end
+    root:SetAllPhysicsLinearVelocity({ X = vx, Y = vy, Z = vz }, false)
+    if a and b then
+        local hf = root:GetForwardVector()
+        local hu = root:GetUpVector()
+        local nf = toWorld(b, toLocal(a, { X = hf.X, Y = hf.Y, Z = hf.Z }))
+        local nu = toWorld(b, toLocal(a, { X = hu.X, Y = hu.Y, Z = hu.Z }))
+        if not valid(kml) then kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+        local r = kml:MakeRotFromXZ(nf, nu)
+        if r.Pitch == r.Pitch and r.Yaw == r.Yaw and r.Roll == r.Roll then
+            root:K2_SetWorldRotation({ Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, false, {}, true)
+        end
+    end
+end
+
+local function keyDown(pc, name)
+    local ok, v = pcall(function() return pc:IsInputKeyDown({ KeyName = FName(name) }) end)
+    return ok and v == true
+end
+
+local ksl = nil
+local convergeErr = false
+
+local function converge(p, gun, fr)
+    local fl = get(gun, "FireLoc")
+    local fd = get(gun, "FireDirection")
+    if not fl and not fd then return end
+    if not valid(ksl) then ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end
+    if not valid(kml) then kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+    local s0 = fr.C
+    local e0 = { X = s0.X + fr.F.X * 50000, Y = s0.Y + fr.F.Y * 50000, Z = s0.Z + fr.F.Z * 50000 }
+    local target = e0
+    local hit = {}
+    local col = { R = 0, G = 0, B = 0, A = 0 }
+    local ok, wasHit = pcall(function() return ksl:LineTraceSingle(p, s0, e0, 0, false, { gun }, 0, hit, true, col, col, 0.0) end)
+    if ok and wasHit then
+        local loc = hit.ImpactPoint or hit.Location
+        if loc and loc.X then target = { X = loc.X, Y = loc.Y, Z = loc.Z } end
+    end
+    for _, c in ipairs({ fl, fd }) do
+        if c then
+            local cl = c:K2_GetComponentLocation()
+            local dx, dy, dz = target.X - cl.X, target.Y - cl.Y, target.Z - cl.Z
+            if dx * dx + dy * dy + dz * dz > 400 then
+                local r = kml:FindLookAtRotation(cl, target)
+                c:K2_SetWorldRotation({ Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, false, {}, true)
+            end
+        end
+    end
+end
+
+local SLOW = 0.25
+local slowErr = false
+local dil = 1.0
+local dilSet = 1.0
+local gstat = nil
+
+local function slowmo(p, held, rdt)
+    local want = held and SLOW or 1.0
+    if math.abs(dil - want) < 0.002 then dil = want else dil = lerp(dil, want, math.min(1, rdt * 14)) end
+    if math.abs(dil - dilSet) < 0.0005 and not (dil == 1.0 and dilSet ~= 1.0) then return end
+    if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    gstat:SetGlobalTimeDilation(p, dil)
+    local selfRate = dil < 1.0 and math.min(1.0 / dil, 1.0 / SLOW) * 0.85 or 1.0
+    if selfRate < 1.0 then selfRate = 1.0 end
+    pcall(function() p.CustomTimeDilation = selfRate end)
+    dilSet = dil
+end
+
+local function tick(p, dt)
+    if dt <= 0 or dt > 0.25 then dt = 0.016 end
+    local pc = p:GetController()
+    local sprint, crouchHeld = false, false
+    if valid(pc) then
+        sprint = keyDown(pc, "LeftShift")
+        crouchHeld = keyDown(pc, "LeftControl")
+    end
+    local spaceHeld = valid(pc) and keyDown(pc, "SpaceBar")
+    local realDt = dt
+    pcall(function() local cd = p.CustomTimeDilation if type(cd) == "number" and cd > 0 and dil < 1 then realDt = dt / (dil * cd) end end)
+    if realDt > 0.1 then realDt = 0.016 end
+    local okS, eS = pcall(slowmo, p, spaceHeld, realDt)
+    if not okS and not slowErr then slowErr = true log("slowmo failed: " .. tostring(eS)) end
+    local crouch = crouchHeld or crouchToggle
+    if crouch then sprint = false end
+
+    local mc = get(p, "VRMovementReference") or get(p, "CharacterMovement")
+    local vel = p:GetVelocity()
+    local spd = math.sqrt(vel.X * vel.X + vel.Y * vel.Y)
+    if mc then
+        local want = crouch and SPEED_CROUCH or (sprint and SPEED_SPRINT or SPEED_WALK)
+        speed = lerp(speed, want, math.min(1, dt * 5))
+        mc.MaxWalkSpeed = speed
+        mc.MaxAcceleration = 1350.0
+        mc.BrakingDecelerationWalking = 1250.0
+        mc.GroundFriction = 7.0
+    end
+
+    eye = lerp(eye, crouch and EYE_CROUCH or EYE_STAND, math.min(1, dt * 9))
+    local moving = math.min(1, spd / 300)
+    bobAmt = lerp(bobAmt, moving, math.min(1, dt * 6))
+    bobT = bobT + dt * (sprint and 13.0 or (crouch and 7.0 or 9.5)) * math.max(0.2, moving)
+    local amp = sprint and 1.6 or 0.9
+    local bz = math.sin(bobT * 2) * amp * bobAmt
+    local by = math.cos(bobT) * amp * 0.6 * bobAmt
+
+    local cam = p.VRReplicatedCamera
+    cam:K2_SetRelativeLocation({ X = 0.0, Y = by, Z = eye + bz }, false, {}, true)
+
+    local fr = camFrame(cam)
+    local pa = prevCam
+    prevCam = fr
+    local still = false
+    if pa then
+        local turn = math.abs(dot(fr.F, pa.F) - 1) + math.abs(dot(fr.U, pa.U) - 1)
+        still = turn < 1e-6 and spd < 5
+    end
+    if aim and valid(aim.actor) and same(current, aim.actor) and not leftLocked and aim.rot then
+        targetR = { loc = aim.base.loc, rot = aim.rot }
+    end
+
+    if valid(current) then
+        local okC, eC = xpcall(converge, debug.traceback, p, current, fr)
+        if not okC and not convergeErr then convergeErr = true log("aim converge failed: " .. tostring(eC):gsub("\n", " | ")) end
+    end
+
+    local armedNow = handsArmed()
+    if armedNow ~= watchHidden then
+        local w = get(p, "WatchRef")
+        if w then
+            local ok = pcall(function() w:SetActorHiddenInGame(armedNow) end)
+            if ok then watchHidden = armedNow end
+        end
+    end
+
+    local okL, eL = pcall(driveHand, p, "GraspingHandRight", p.RightMotionController, dt, pa, fr, handsArmed(), still)
+    if not okL and not lockLog.errR then lockLog.errR = true log("drive right failed: " .. tostring(eL)) end
+    local okR, eR = pcall(driveHand, p, "GraspingHandLeft", p.LeftMotionController, dt, pa, fr, handsArmed(), still)
+    if not okR and not lockLog.errL then lockLog.errL = true log("drive left failed: " .. tostring(eR)) end
+
+    local t = math.min(1, dt * 14)
+    blend(poseR, targetR, t)
+    place(p.RightMotionController, poseR)
+    if not leftLocked then
+        blend(poseL, targetL, t)
+        place(p.LeftMotionController, poseL)
+    end
+end
+
+local function hookTick()
+    if hooked then return end
+    local ok, err = pcall(function()
+        RegisterHook("/Game/VRExpansion/Vive/FPS_VivePawnCharacter.FPS_VivePawnCharacter_C:ReceiveTick", function(self, dt)
+            local p = self:get()
+            local d = dt:get()
+            local ok2, e2 = pcall(tick, p, d)
+            if not ok2 then
+                if not hooked_err then hooked_err = true log("tick error: " .. tostring(e2)) end
+            end
+        end)
+    end)
+    hooked = ok
+    log("tick hook " .. (ok and "on" or ("failed: " .. tostring(err))))
+end
+
+local function mapping(action, keyName)
+    return { ActionName = FName(action), bShift = false, bCtrl = false, bAlt = false, bCmd = false, Key = { KeyName = FName(keyName) } }
+end
+
+local remapped = false
+
+local function remapFire()
+    if remapped then return end
+    local is = StaticFindObject("/Script/Engine.Default__InputSettings")
+    if not valid(is) then return end
+    pcall(function() is:RemoveActionMapping(mapping("TriggerRight", "RightMouseButton"), false) end)
+    pcall(function() is:RemoveActionMapping(mapping("TriggerLeft", "LeftMouseButton"), false) end)
+    pcall(function() is:RemoveActionMapping(mapping("TriggerRight", "LeftMouseButton"), false) end)
+    local ok, err = pcall(function() is:AddActionMapping(mapping("TriggerRight", "LeftMouseButton"), true) end)
+    pcall(function() is:ForceRebuildKeymaps() end)
+    remapped = ok
+    log("fire on left click " .. (ok and "set" or ("failed: " .. tostring(err))))
+end
+
+local ammoLogged = {}
+
+local function num(o, n)
+    local ok, v = pcall(function() return o[n] end)
+    if ok and type(v) == "number" then return v end
+    return nil
+end
+
+local function topUp(gun)
+    if not valid(gun) then return end
+    local k = key(gun)
+    if not ammoLogged[k] then
+        ammoLogged[k] = true
+        log("ammo " .. k .. " Ammo=" .. tostring(num(gun, "Ammo")) .. " AmmoMAX=" .. tostring(num(gun, "AmmoMAX")) .. " magazineAmmo=" .. tostring(num(gun, "magazineAmmo")) .. " internal=" .. tostring(gun.bUseInternalMag) .. " chamber=" .. tostring(gun.chamberround))
+    end
+    local mx = num(gun, "AmmoMAX")
+    if not mx or mx <= 0 then mx = 30 end
+    local a = num(gun, "Ammo")
+    if a and a < mx then pcall(function() gun.Ammo = mx end) end
+    local ma = num(gun, "magazineAmmo")
+    if ma and ma < mx then pcall(function() gun.magazineAmmo = mx end) end
+    pcall(function() if gun.chamberround == false then gun.chamberround = true end end)
+    local mags = FindAllOf("BP_SkeletalMag_C")
+    if mags then
+        for _, m in ipairs(mags) do
+            if valid(m) then
+                local parent = nil
+                pcall(function() parent = m:GetAttachParentActor() end)
+                if same(parent, gun) then
+                    local mm = num(m, "MaxAmmo") or mx
+                    local cur = num(m, "magazineAmmo")
+                    if cur and cur < mm then pcall(function() m.magazineAmmo = mm end) end
+                end
+            end
+        end
+    end
+end
+
+local hud = {}
+
+local function spawnText(p, text, size, color, halign, valign)
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local cls = StaticFindObject("/Script/Engine.TextRenderActor")
+    local t = { Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 }, Translation = { X = 0.0, Y = 0.0, Z = 0.0 }, Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 } }
+    local a = gs:BeginDeferredActorSpawnFromClass(p, cls, t, 1, nil)
+    a = gs:FinishSpawningActor(a, t)
+    local tr = a.TextRender
+    tr:K2_SetText(FText(text))
+    tr:SetWorldSize(size)
+    tr:SetHorizontalAlignment(halign)
+    tr:SetVerticalAlignment(valign)
+    tr:SetTextRenderColor(color)
+    pcall(function() tr:SetCastShadow(false) end)
+    pcall(function() a:SetActorEnableCollision(false) end)
+    a:K2_AttachToComponent(p.VRReplicatedCamera, FName("None"), 2, 2, 1, false)
+    return a
+end
+
+local function placeHud(p)
+    local cam = p.VRReplicatedCamera
+    local fov = 90.0
+    pcall(function() local f = cam.FieldOfView if type(f) == "number" and f > 10 then fov = f end end)
+    local d = 12.0
+    local hw = d * math.tan(math.rad(fov * 0.5))
+    local hh = hw * 9.0 / 16.0
+    local face = { Pitch = 0.0, Yaw = 180.0, Roll = 0.0 }
+    if valid(hud.dot) then hud.dot.RootComponent:K2_SetRelativeLocationAndRotation({ X = d, Y = 0.0, Z = 0.0 }, face, false, {}, true) end
+    if valid(hud.tag) then hud.tag.RootComponent:K2_SetRelativeLocationAndRotation({ X = d, Y = -hw * 0.95, Z = -hh * 0.93 }, face, false, {}, true) end
+end
+
+local hudCleaned = false
+
+local function cleanOldHud(p)
+    local list = FindAllOf("TextRenderActor")
+    local n = 0
+    if list then
+        for _, a in ipairs(list) do
+            if valid(a) then
+                local parent = nil
+                pcall(function() parent = a:GetAttachParentActor() end)
+                if same(parent, p) then
+                    pcall(function() a:K2_DestroyActor() end)
+                    n = n + 1
+                end
+            end
+        end
+    end
+    if n > 0 then log("cleared " .. n .. " old hud pieces") end
+end
+
+local function ensureHud(p)
+    if not hudCleaned then
+        hudCleaned = true
+        pcall(cleanOldHud, p)
+    end
+    local fresh = false
+    if not valid(hud.dot) then
+        local ok, a = pcall(spawnText, p, "\u{2022}", 0.27, { R = 64, G = 64, B = 64, A = 255 }, 1, 2)
+        if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
+    end
+    if not valid(hud.tag) then
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.0", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
+    end
+    if fresh then pcall(placeHud, p) log("hud placed") end
+end
+
+local function track()
+    local p = pawn()
+    if not p then return end
+    hookTick()
+    remapFire()
+    ensureHud(p)
+    for _, g in ipairs({ current, get(p, "RighthndGrippedactor"), get(p, "LefthndGrippedactor") }) do
+        if valid(g) and className(g):lower():find("skel") then pcall(topUp, g) end
+    end
+    local ok, sg = pcall(function() return p.StickyGrip end)
+    if ok and sg == false then pcall(function() p.StickyGrip = true end) end
+    if leftLocked and not valid(current) then
+        leftLocked = nil
+        targetL = IDLE_L
+        targetR = IDLE_R
+        mode = "idle"
+    end
+    for _, n in ipairs({ "RighthndGrippedactor", "LefthndGrippedactor" }) do
+        local a = get(p, n)
+        if isWeapon(a) then
+            local known = false
+            for _, s in ipairs(LOADOUT) do if same(get(p, s.prop), a) then known = true end end
+            for _, b in ipairs(extras) do if same(b, a) then known = true end end
+            if not known then
+                extras[#extras + 1] = a
+                if #extras > 5 then table.remove(extras, 1) end
+                log("added " .. pretty(a))
+            end
+        end
+    end
+end
+
+LoopAsync(500, function()
+    ExecuteInGameThread(function() pcall(track) end)
+    return false
+end)
+
+local keys = { Key.ONE, Key.TWO, Key.THREE, Key.FOUR, Key.FIVE, Key.SIX, Key.SEVEN, Key.EIGHT, Key.NINE }
+for i, k in ipairs(keys) do
+    RegisterKeyBind(k, function() now(function() equip(i) end) end)
+end
+
+RegisterKeyBind(Key.TAB, function()
+    now(function()
+        local p = pawn()
+        if not p then return end
+        if menuOpen then closeMenu(p) else menuOpen = true renderMenu(p) end
+    end)
+end)
+
+RegisterKeyBind(Key.ZERO, function()
+    now(function()
+        local p = pawn()
+        if not p then return end
+        if leftLocked then
+            pcall(function() grip(p, p.LeftMotionController, p.RightMotionController, p.GrabSphereLeft, false) end)
+            leftLocked = nil
+        end
+        pcall(function() grip(p, p.RightMotionController, p.LeftMotionController, p.GrabSphereRight, false) end)
+        p.GripHeld_R = false
+        current = nil
+        mode = "idle"
+        targetR = IDLE_R
+        targetL = IDLE_L
+        later(60, function()
+            local q = pawn()
+            if not q then return end
+            for _, s in ipairs(LOADOUT) do
+                local a = get(q, s.prop)
+                local h = get(q, s.holster)
+                if a and h then
+                    pcall(function() a.RootComponent:SetSimulatePhysics(false) end)
+                    pcall(function() a:K2_AttachToComponent(h, FName("None"), 2, 2, 1, false) end)
+                end
+            end
+            log("reset loadout")
+        end)
+    end)
+end)
+
+RegisterKeyBind(Key.C, function() crouchToggle = not crouchToggle end)
+
+log("loaded")
