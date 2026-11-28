@@ -651,6 +651,37 @@ local function driveHand(p, propName, ctrl, dt, a, b, armed, still)
     end
 end
 
+
+local function resetHands(p)
+    for _, pair in ipairs({ { "GraspingHandRight", p.RightMotionController }, { "GraspingHandLeft", p.LeftMotionController } }) do
+        local name, ctrl = pair[1], pair[2]
+        local h = get(p, name)
+        if h and valid(ctrl) then
+            local root = h.RootComponent
+            if valid(root) then
+                pcall(function() root:SetAllPhysicsLinearVelocity({ X = 0.0, Y = 0.0, Z = 0.0 }, false) end)
+                pcall(function() root:SetAllPhysicsAngularVelocityInDegrees({ X = 0.0, Y = 0.0, Z = 0.0 }, false, FName("None")) end)
+                local snapped = false
+                pcall(function() snapped = snapToRest(name, root, ctrl) end)
+                if not snapped then
+                    pcall(function()
+                        local l = ctrl:K2_GetComponentLocation()
+                        local r = ctrl:K2_GetComponentRotation()
+                        root:K2_SetWorldLocationAndRotation({ X = l.X, Y = l.Y, Z = l.Z }, { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, false, {}, true)
+                    end)
+                end
+                pcall(function() root:SetAllPhysicsLinearVelocity({ X = 0.0, Y = 0.0, Z = 0.0 }, false) end)
+            end
+        end
+    end
+    restCount = {}
+    poseR = { loc = { X = targetR.loc.X, Y = targetR.loc.Y, Z = targetR.loc.Z }, rot = { Pitch = targetR.rot.Pitch, Yaw = targetR.rot.Yaw, Roll = targetR.rot.Roll } }
+    poseL = { loc = { X = targetL.loc.X, Y = targetL.loc.Y, Z = targetL.loc.Z }, rot = { Pitch = targetL.rot.Pitch, Yaw = targetL.rot.Yaw, Roll = targetL.rot.Roll } }
+    pcall(function() place(p.RightMotionController, poseR) end)
+    pcall(function() place(p.LeftMotionController, poseL) end)
+    log("hands reset")
+end
+
 local function keyDown(pc, name)
     local ok, v = pcall(function() return pc:IsInputKeyDown({ KeyName = FName(name) }) end)
     return ok and v == true
@@ -965,6 +996,7 @@ end
 placeHudLater = placeHud
 
 local hudCleaned = false
+local firstReset = false
 
 local function cleanOldHud(p)
     local list = FindAllOf("TextRenderActor")
@@ -995,7 +1027,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.3", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.4", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -1417,6 +1449,33 @@ local function setPaused(p, on)
     if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
     if on and maps.open then hideMaps() end
     gstat:SetGamePaused(p, on)
+    local pc = p:GetController()
+    if valid(pc) then
+        local wbl = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+        pcall(function() pc.bShowMouseCursor = on end)
+        if valid(wbl) then
+            if on then
+                local ok, e = pcall(function() wbl:SetInputMode_UIOnlyEx(pc, nil, 0) end)
+                if not ok then log("mouse unlock failed: " .. tostring(e)) end
+            else
+                pcall(function() wbl:SetInputMode_GameOnly(pc) end)
+            end
+        end
+    end
+    local pc = p:GetController()
+    if valid(pc) then
+        local wbl = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+        pcall(function() pc.bShowMouseCursor = on end)
+        if valid(wbl) then
+            if on then
+                local ok, e = pcall(function() wbl:SetInputMode_GameAndUIEx(pc, nil, 0, false) end)
+                if not ok then log("mouse unlock failed: " .. tostring(e)) end
+            else
+                local ok, e = pcall(function() wbl:SetInputMode_GameOnly(pc) end)
+                if not ok then log("mouse lock failed: " .. tostring(e)) end
+            end
+        end
+    end
     if not valid(hud.pause) then
         local ok, a = pcall(spawnText, p, "paused<br> <br>esc to keep playing", 0.4, { R = 240, G = 240, B = 240, A = 255 }, 1, 1)
         if not ok then log("pause text failed: " .. tostring(a)) return end
@@ -1440,6 +1499,10 @@ local function track()
     if not p then return end
     hookTick()
     remapFire()
+    if not firstReset then
+        firstReset = true
+        later(1500, function() local q = pawn() if q then resetHands(q) end end)
+    end
     ensureHud(p)
     if board.clock >= refreshAt then
         refreshAt = board.clock + 1.5
@@ -1531,5 +1594,12 @@ RegisterKeyBind(Key.RETURN, function()
 end)
 
 RegisterKeyBind(Key.ESCAPE, function() now(togglePause) end)
+
+RegisterKeyBind(Key.R, { ModifierKey.CONTROL }, function()
+    now(function()
+        local p = pawn()
+        if p then resetHands(p) end
+    end)
+end)
 
 log("loaded")

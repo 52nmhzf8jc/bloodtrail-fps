@@ -1,3 +1,3 @@
-version=1.0.3
+version=1.0.4
 file=BTVR/Content/Paks/BTVR-FlatFPS_P.pak|files/BTVR/Content/Paks/BTVR-FlatFPS_P.pak
 file=BTVR/Binaries/Win64/ue4ss/Mods/FlatLoadout/Scripts/main.lua|files/BTVR/Binaries/Win64/ue4ss/Mods/FlatLoadout/Scripts/main.lua
