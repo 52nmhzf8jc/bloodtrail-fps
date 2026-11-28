@@ -856,7 +856,8 @@ local RIG = (function()
     end
 
     local function sights()
-        local ok, t = pcall(function() return R.comp:GetSocketTransform(FName("PBody"), 2) end)
+        local sc = valid(R.vis) and R.vis or R.comp
+        local ok, t = pcall(function() return sc:GetSocketTransform(FName("PBody"), 2) end)
         if not ok or not t or not t.Translation or not t.Rotation then return nil end
         if not R.flip then
             local a1 = sightsAt(t, 1)
@@ -946,64 +947,72 @@ local RIG = (function()
         local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
         local a = gs:BeginDeferredActorSpawnFromClass(p, StaticFindObject("/Script/Engine.Actor"), IDT, 1, nil)
         a = gs:FinishSpawningActor(a, IDT)
-        local c = a:AddComponentByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"), false, IDT, false)
-        log("rig: setting mesh")
-        c:SetSkeletalMesh(mesh, true)
-        log("rig: mesh set")
-        pcall(function() c:SetCastShadow(false) end)
-        pcall(function() c:SetCollisionEnabled(0) end)
-        pcall(function() c.bEnableUpdateRateOptimizations = false end)
-        pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
-        pcall(function() c:SetTickGroup(4) end)
-        pcall(function() a:SetTickGroup(4) end)
+        local root = a:AddComponentByClass(StaticFindObject("/Script/Engine.SceneComponent"), false, IDT, false)
         a:K2_AttachToComponent(p.VRReplicatedCamera, FName("None"), 0, 0, 0, false)
-        pcall(function() c:SetRelativeScale3D({ X = SC, Y = SC, Z = SC }) end)
-        pcall(function() c:SetBoundsScale(4.0) end)
+        pcall(function() root:SetRelativeScale3D({ X = SC, Y = SC, Z = SC }) end)
         local base = load("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial")
         if not base then
             load("/Game/AbandonedRoom/Materials/M_Bed.M_Bed")
             base = StaticFindObject("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial")
         end
-        if valid(base) then
-            for i, set in ipairs({ { "T_Arms_C", "T_Arms_N", "T_Arms_ORM" }, { "T_Pistol_C", "T_Pistol_N", "T_Pistol_ORM" } }) do
-                local ok, mid = pcall(function() return c:CreateDynamicMaterialInstance(i - 1, base, FName("None")) end)
-                if ok and valid(mid) then
-                    for j, prm in ipairs({ "Albedo", "Normal", "RMA" }) do
-                        local t = load("/Game/FlatRig/Tex/" .. set[j] .. "." .. set[j])
-                        if t then pcall(function() mid:SetTextureParameterValue(FName(prm), t) end) end
+        local skc = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
+        local mids = nil
+        R.comps, R.vis = {}, nil
+        for k, an in pairs(R.anims) do
+            local c = a:AddComponentByClass(skc, false, IDT, false)
+            pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
+            pcall(function() c.bEnableUpdateRateOptimizations = false end)
+            pcall(function() c.AnimationMode = 1 end)
+            local okData = pcall(function() c.AnimationData = { AnimToPlay = an, bSavedLooping = true, bSavedPlaying = true, SavedPosition = 0.0, SavedPlayRate = 1.0 } end)
+            c:SetSkeletalMesh(mesh, true)
+            if not okData then pcall(function() c:PlayAnimation(an, true) end) end
+            pcall(function() c:SetCastShadow(false) end)
+            pcall(function() c:SetCollisionEnabled(0) end)
+            pcall(function() c:SetBoundsScale(4.0) end)
+            pcall(function() c:SetVisibility(false, false) end)
+            if valid(base) then
+                if not mids then
+                    mids = {}
+                    for i, set in ipairs({ { "T_Arms_C", "T_Arms_N", "T_Arms_ORM" }, { "T_Pistol_C", "T_Pistol_N", "T_Pistol_ORM" } }) do
+                        local ok, mid = pcall(function() return c:CreateDynamicMaterialInstance(i - 1, base, FName("None")) end)
+                        if ok and valid(mid) then
+                            mids[i] = mid
+                            for j, prm in ipairs({ "Albedo", "Normal", "RMA" }) do
+                                local t = load("/Game/FlatRig/Tex/" .. set[j] .. "." .. set[j])
+                                if t then pcall(function() mid:SetTextureParameterValue(FName(prm), t) end) end
+                            end
+                        end
                     end
+                else
+                    for i, mid in pairs(mids) do pcall(function() c:SetMaterial(i - 1, mid) end) end
                 end
             end
-        else
-            log("rig material missing, arms will be gray")
+            R.comps[k] = c
+        end
+        if not valid(base) then log("rig material missing, arms will be gray") end
+        local c = R.comps.idle
+        if not valid(c) then
+            R.failed = true
+            log("pistol rig has no idle animation")
+            return false
         end
         R.comp, R.holder, R.state, R.off = c, a, nil, nil
         log("pistol rig built")
         return true
     end
 
-    local function play(k, loop)
-        local an = R.anims[k]
-        if not an then return end
-        if R.lastPlay and R.clock - R.lastPlay < 0.06 then return end
-        R.lastPlay = R.clock
-        pcall(function() R.comp:PlayAnimation(an, loop) end)
-        R.state = k
-    end
+    local ONESHOT = { fire = true, fire2 = true, fire3 = true, reload = true }
 
-    local function probe()
-        for _, b in ipairs({ "Root", "Head_Cam", "UpArm_R", "Hand_R", "Hand_L", "PBody", "Pmag", "Rif" }) do
-            local ok, t = pcall(function() return R.comp:GetSocketTransform(FName(b), 2) end)
-            if ok and t and t.Translation then
-                local a, sc = t.Translation, t.Scale3D or {}
-                log(string.format("rig bone %s at %.2f %.2f %.2f scale %.3f", b, a.X, a.Y, a.Z, sc.X or -1))
-            end
+    local function play(k)
+        local c = R.comps and R.comps[k]
+        if not valid(c) then return end
+        if R.vis ~= c then
+            pcall(function() c:SetVisibility(true, false) end)
+            if valid(R.vis) then pcall(function() R.vis:SetVisibility(false, false) end) end
+            R.vis = c
         end
-        local o, e = {}, {}
-        local ksl2 = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-        pcall(function() ksl2:GetComponentBounds(R.comp, o, e, 0.0) end)
-        local cl = R.comp:K2_GetComponentLocation()
-        log(string.format("rig comp at %.0f %.0f %.0f bounds center %.0f %.0f %.0f extent %.1f %.1f %.1f", cl.X, cl.Y, cl.Z, o.X or 0, o.Y or 0, o.Z or 0, e.X or -1, e.Y or -1, e.Z or -1))
+        if ONESHOT[k] then pcall(function() c:SetPosition(0.0, false) end) end
+        R.state = k
     end
 
     local function calibrate()
@@ -1023,17 +1032,31 @@ local RIG = (function()
         pcall(function() R.holder:SetActorHiddenInGame(not on) end)
     end
 
+    local function keepTicking(a)
+        for _, c in ipairs(componentsOf(a)) do
+            if className(c):find("SkeletalMesh") then
+                pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
+            end
+        end
+    end
+
     local function hideGun(g)
         local prev = R.gun
         if R.gun and not same(R.gun, g) and valid(R.gun) then pcall(function() R.gun:SetActorHiddenInGame(false) end) end
         R.gun = g
-        if g and valid(g) then pcall(function() g:SetActorHiddenInGame(true) end) end
+        if g and valid(g) then
+            pcall(keepTicking, g)
+            pcall(function() g:SetActorHiddenInGame(true) end)
+        end
         for _, m in ipairs(FindAllOf("BP_SkeletalMag_C") or {}) do
             if valid(m) then
                 local par = nil
                 pcall(function() par = m:GetAttachParentActor() end)
                 if valid(par) and prev and same(par, prev) and not same(prev, g) then pcall(function() m:SetActorHiddenInGame(false) end) end
-                if valid(par) and g and same(par, g) then pcall(function() m:SetActorHiddenInGame(true) end) end
+                if valid(par) and g and same(par, g) then
+                    pcall(keepTicking, m)
+                    pcall(function() m:SetActorHiddenInGame(true) end)
+                end
             end
         end
     end
@@ -1068,8 +1091,7 @@ local RIG = (function()
         end
         show(true)
         if not R.state then play("idle", true) return end
-        if not R.off then calibrate() R.probeAt = R.clock + 0.5 end
-        if R.probeAt and R.clock > R.probeAt then R.probeAt = nil pcall(probe) end
+        if not R.off then calibrate() end
         local busy = R.clock < R.busyUntil
         local g = current
         local k = key(g)
@@ -1433,7 +1455,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.7", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.8", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
