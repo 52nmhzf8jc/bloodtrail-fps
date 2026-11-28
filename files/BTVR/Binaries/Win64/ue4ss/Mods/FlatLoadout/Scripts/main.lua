@@ -705,6 +705,9 @@ local function slowmo(p, held, rdt)
     dilSet = dil
 end
 
+local boardHover = nil
+local boardErr = false
+
 local function tick(p, dt)
     if dt <= 0 or dt > 0.25 then dt = 0.016 end
     local pc = p:GetController()
@@ -719,6 +722,10 @@ local function tick(p, dt)
     if realDt > 0.1 then realDt = 0.016 end
     local okS, eS = pcall(slowmo, p, spaceHeld, realDt)
     if not okS and not slowErr then slowErr = true log("slowmo failed: " .. tostring(eS)) end
+    if boardHover then
+        local okB, eB = pcall(boardHover, p, realDt)
+        if not okB and not boardErr then boardErr = true log("board failed: " .. tostring(eB)) end
+    end
     local crouch = crouchHeld or crouchToggle
     if crouch then sprint = false end
 
@@ -921,10 +928,206 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.0", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.1", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
+end
+
+local BOARD = {
+    Level_Trigger_PaintThinner = { "paint thinner", "BndEvt__Level_Trigger_APT_K2Node_ActorBoundEvent_1_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Compound = { "heartbreaker", "BndEvt__Level_Trigger_Compound_K2Node_ActorBoundEvent_13_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Jumper = { "jumper", "BndEvt__Level_Trigger_FOREST_K2Node_ActorBoundEvent_49_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_BELIEVER = { "believer", "BndEvt__Level_Trigger_BELIEVER_K2Node_ActorBoundEvent_24_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_HOMEWRECKER = { "homewrecker", "BndEvt__Level_Trigger_HOMEWRECKER_K2Node_ActorBoundEvent_27_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Dreamcatcher = { "dreamcatcher", "BndEvt__Map_Beta_Basement_Level_Trigger_Dreamcatcher_K2Node_ActorBoundEvent_32_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_WhiteNoise = { "white noise", "BndEvt__Level_Trigger_SANDBOX_K2Node_ActorBoundEvent_5_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_BlackSite = { "black site", "BndEvt__Map_Beta_Basement_Level_Trigger_NewSANDBOX_K2Node_ActorBoundEvent_5_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_ColdRoller = { "cold roller", "BndEvt__Map_Beta_Basement_Level_Trigger_NewSANDBOX2_K2Node_ActorBoundEvent_28_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_GrayMatter = { "gray matter", "BndEvt__Map_Beta_Basement_Level_Trigger_FY_K2Node_ActorBoundEvent_31_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Doppelganger = { "doppelganger", "BndEvt__Map_Beta_Basement_Level_Trigger_DOPPEL_K2Node_ActorBoundEvent_30_ActorBeginOverlapSignature__DelegateSignature" },
+    Trigger_ArcadeStart = { "start", "BndEvt__Trigger_ArcadeStart_K2Node_ActorBoundEvent_166_ActorBeginOverlapSignature__DelegateSignature" },
+    TriggerVolume_quit = { "quit", "BndEvt__TriggerVolume_1_K2Node_ActorBoundEvent_2_ActorBeginOverlapSignature__DelegateSignature" },
+    RaidStartTriggerBox = { "start raid", "BndEvt__RaidStartTriggerBox_K2Node_ActorBoundEvent_18_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_1 = { "raid 1", "BndEvt__Level_Trigger_Raid_Lvl_1_K2Node_ActorBoundEvent_6_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_2 = { "raid 2", "BndEvt__Level_Trigger_Raid_Lvl_2_K2Node_ActorBoundEvent_7_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_3 = { "raid 3", "BndEvt__Level_Trigger_Raid_Lvl_3_K2Node_ActorBoundEvent_9_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_4 = { "raid 4", "BndEvt__Level_Trigger_Raid_Lvl_4_K2Node_ActorBoundEvent_10_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_5 = { "raid 5", "BndEvt__Level_Trigger_Raid_Lvl_5_K2Node_ActorBoundEvent_11_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_6 = { "raid 6", "BndEvt__Level_Trigger_Raid_Lvl_6_K2Node_ActorBoundEvent_12_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_7 = { "raid 7", "BndEvt__Level_Trigger_Raid_Lvl_7_K2Node_ActorBoundEvent_14_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_8 = { "raid 8", "BndEvt__Level_Trigger_Raid_Lvl_8_K2Node_ActorBoundEvent_15_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_9 = { "raid 9", "BndEvt__Level_Trigger_Raid_Lvl_9_K2Node_ActorBoundEvent_16_ActorBeginOverlapSignature__DelegateSignature" },
+    Level_Trigger_Raid_Lvl_10 = { "raid 10", "BndEvt__Level_Trigger_Raid_Lvl_10_K2Node_ActorBoundEvent_17_ActorBeginOverlapSignature__DelegateSignature" },
+}
+
+local board = { lvl = nil, items = {}, hover = nil, acc = 0.0, lastClick = 0.0, clock = 0.0, lit = false }
+
+local function axes3(c)
+    local f, r, u = c:GetForwardVector(), c:GetRightVector(), c:GetUpVector()
+    return { { X = f.X, Y = f.Y, Z = f.Z }, { X = r.X, Y = r.Y, Z = r.Z }, { X = u.X, Y = u.Y, Z = u.Z } }
+end
+
+local function boxOf(a)
+    local cc = get(a, "CollisionComponent")
+    if cc then
+        local ok, ext = pcall(function() return cc:GetScaledBoxExtent() end)
+        if ok and ext and ext.X then
+            local c = cc:K2_GetComponentLocation()
+            return { c = { X = c.X, Y = c.Y, Z = c.Z }, ax = axes3(cc), e = { ext.X + 2, ext.Y + 2, ext.Z + 2 } }
+        end
+    end
+    local o, e = {}, {}
+    a:GetActorBounds(false, o, e, false)
+    if not o.X or not e.X then return nil end
+    return { c = { X = o.X, Y = o.Y, Z = o.Z }, ax = { { X = 1, Y = 0, Z = 0 }, { X = 0, Y = 1, Z = 0 }, { X = 0, Y = 0, Z = 1 } }, e = { e.X + 2, e.Y + 2, e.Z + 2 } }
+end
+
+local function refreshBoard()
+    local lvl = FindFirstOf("Map_Beta_Basement_C")
+    if not valid(lvl) then
+        board.lvl = nil
+        board.items = {}
+        board.hover = nil
+        return
+    end
+    if board.lvl and same(board.lvl, lvl) and #board.items > 0 then return end
+    board.lvl = lvl
+    board.items = {}
+    for _, cls in ipairs({ "TriggerBox", "TriggerVolume" }) do
+        local list = FindAllOf(cls)
+        if list then
+            for _, a in ipairs(list) do
+                if valid(a) then
+                    local n = a:GetFName():ToString()
+                    local def = BOARD[n]
+                    if def then
+                        local ok, b = pcall(boxOf, a)
+                        if ok and b then board.items[#board.items + 1] = { actor = a, label = def[1], fn = def[2], box = b } end
+                    end
+                end
+            end
+        end
+    end
+    local missing = 0
+    for _, it in ipairs(board.items) do
+        local ok, f = pcall(function() return lvl[it.fn] end)
+        if not ok or not f then missing = missing + 1 end
+    end
+    log("level board ready, " .. #board.items .. " spots, " .. missing .. " missing")
+end
+
+local function rayBox(o, d, b)
+    local px, py, pz = o.X - b.c.X, o.Y - b.c.Y, o.Z - b.c.Z
+    local tmin, tmax = -math.huge, math.huge
+    for i = 1, 3 do
+        local ax, e = b.ax[i], b.e[i]
+        local po = px * ax.X + py * ax.Y + pz * ax.Z
+        local dd = d.X * ax.X + d.Y * ax.Y + d.Z * ax.Z
+        if math.abs(dd) < 1e-6 then
+            if po < -e or po > e then return nil end
+        else
+            local t1, t2 = (-e - po) / dd, (e - po) / dd
+            if t1 > t2 then t1, t2 = t2, t1 end
+            if t1 > tmin then tmin = t1 end
+            if t2 < tmax then tmax = t2 end
+            if tmin > tmax then return nil end
+        end
+    end
+    if tmax < 0 then return nil end
+    if tmin < 0 then return 0 end
+    return tmin
+end
+
+local function blocked(p, fr, t)
+    if not valid(ksl) then ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end
+    local e = { X = fr.C.X + fr.F.X * t, Y = fr.C.Y + fr.F.Y * t, Z = fr.C.Z + fr.F.Z * t }
+    local hit = {}
+    local col = { R = 0, G = 0, B = 0, A = 0 }
+    local ign = { p }
+    if valid(current) then ign[2] = current end
+    local ok, wasHit = pcall(function() return ksl:LineTraceSingle(p, fr.C, e, 0, false, ign, 0, hit, true, col, col, 0.0) end)
+    if not ok or not wasHit then return false end
+    local d = hit.Distance
+    if type(d) ~= "number" then return false end
+    return d < t - 18
+end
+
+local function pick(p)
+    if #board.items == 0 then return nil end
+    local cam = get(p, "VRReplicatedCamera")
+    if not cam then return nil end
+    local fr = camFrame(cam)
+    local best, bt = nil, 450
+    for _, it in ipairs(board.items) do
+        if valid(it.actor) then
+            local t = rayBox(fr.C, fr.F, it.box)
+            if t and t < bt then best, bt = it, t end
+        end
+    end
+    if best and blocked(p, fr, bt) then return nil end
+    return best
+end
+
+local function setHint(p, it)
+    if not valid(hud.hint) then
+        local ok, a = pcall(spawnText, p, "", 0.15, { R = 235, G = 235, B = 235, A = 255 }, 1, 0)
+        if not ok then return end
+        hud.hint = a
+        pcall(function() hud.hint.RootComponent:K2_SetRelativeLocationAndRotation({ X = 12.0, Y = 0.0, Z = -0.32 }, { Pitch = 0.0, Yaw = 180.0, Roll = 0.0 }, false, {}, true) end)
+    end
+    pcall(function() hud.hint.TextRender:K2_SetText(FText(it and it.label or "")) end)
+    local lit = it ~= nil
+    if lit ~= board.lit and valid(hud.dot) then
+        board.lit = lit
+        local c = lit and { R = 240, G = 240, B = 240, A = 255 } or { R = 64, G = 64, B = 64, A = 255 }
+        pcall(function() hud.dot.TextRender:SetTextRenderColor(c) end)
+    end
+end
+
+boardHover = function(p, dt)
+    board.clock = board.clock + dt
+    board.acc = board.acc + dt
+    if board.acc < 0.08 then return end
+    board.acc = 0.0
+    if #board.items == 0 then
+        if board.hover or board.lit then board.hover = nil setHint(p, nil) end
+        return
+    end
+    local it = pick(p)
+    if it ~= board.hover then
+        board.hover = it
+        setHint(p, it)
+    end
+end
+
+local function press(it)
+    if not it or not valid(board.lvl) then return false end
+    local hand = FindFirstOf("GraspingHand_C")
+    if not valid(hand) then log("no hand to press " .. it.label .. " with") return false end
+    local lvl = board.lvl
+    local f = lvl[it.fn]
+    if not f then log("board function missing for " .. it.label) return false end
+    f(lvl, it.actor, hand)
+    log("pressed " .. it.label)
+    return true
+end
+
+local function clickBoard()
+    local p = pawn()
+    if not p or #board.items == 0 then return end
+    if board.clock - board.lastClick < 0.3 then return end
+    local it = pick(p)
+    if not it then return end
+    board.lastClick = board.clock
+    press(it)
+end
+
+local function startBoard()
+    if #board.items == 0 then return end
+    for _, it in ipairs(board.items) do
+        if it.label == "start" then press(it) return end
+    end
 end
 
 local function track()
@@ -933,6 +1136,7 @@ local function track()
     hookTick()
     remapFire()
     ensureHud(p)
+    pcall(refreshBoard)
     for _, g in ipairs({ current, get(p, "RighthndGrippedactor"), get(p, "LefthndGrippedactor") }) do
         if valid(g) and className(g):lower():find("skel") then pcall(topUp, g) end
     end
@@ -1008,5 +1212,9 @@ RegisterKeyBind(Key.ZERO, function()
 end)
 
 RegisterKeyBind(Key.C, function() crouchToggle = not crouchToggle end)
+
+RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, function() now(clickBoard) end)
+
+RegisterKeyBind(Key.RETURN, function() now(startBoard) end)
 
 log("loaded")
