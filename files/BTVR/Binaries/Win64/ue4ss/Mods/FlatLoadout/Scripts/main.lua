@@ -706,6 +706,8 @@ local function slowmo(p, held, rdt)
 end
 
 local boardHover = nil
+local mapTick = nil
+local mapErr = false
 local boardErr = false
 
 local function tick(p, dt)
@@ -722,6 +724,10 @@ local function tick(p, dt)
     if realDt > 0.1 then realDt = 0.016 end
     local okS, eS = pcall(slowmo, p, spaceHeld, realDt)
     if not okS and not slowErr then slowErr = true log("slowmo failed: " .. tostring(eS)) end
+    if mapTick then
+        local okM, eM = pcall(mapTick, p, pc)
+        if not okM and not mapErr then mapErr = true log("map menu failed: " .. tostring(eM)) end
+    end
     if boardHover then
         local okB, eB = pcall(boardHover, p, realDt)
         if not okB and not boardErr then boardErr = true log("board failed: " .. tostring(eB)) end
@@ -928,7 +934,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.1", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.2", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -959,62 +965,167 @@ local BOARD = {
     Level_Trigger_Raid_Lvl_8 = { "raid 8", "BndEvt__Level_Trigger_Raid_Lvl_8_K2Node_ActorBoundEvent_15_ActorBeginOverlapSignature__DelegateSignature" },
     Level_Trigger_Raid_Lvl_9 = { "raid 9", "BndEvt__Level_Trigger_Raid_Lvl_9_K2Node_ActorBoundEvent_16_ActorBeginOverlapSignature__DelegateSignature" },
     Level_Trigger_Raid_Lvl_10 = { "raid 10", "BndEvt__Level_Trigger_Raid_Lvl_10_K2Node_ActorBoundEvent_17_ActorBeginOverlapSignature__DelegateSignature" },
+    Trigger_BasicInstructions = { "basics", "BndEvt__Trigger_BasicInstructions_K2Node_ActorBoundEvent_3_ActorBeginOverlapSignature__DelegateSignature" },
+    Trigger_BasicInstructions2 = { "weapons", "BndEvt__Trigger_BasicInstructions2_K2Node_ActorBoundEvent_25_ActorBeginOverlapSignature__DelegateSignature" },
+    Trigger_BasicInstructions3 = { "melee", "BndEvt__Trigger_BasicInstructions3_K2Node_ActorBoundEvent_26_ActorBeginOverlapSignature__DelegateSignature" },
+    Trigger_BasicInstructions4 = { "crack", "BndEvt__Trigger_BasicInstructions4_K2Node_ActorBoundEvent_38_ActorBeginOverlapSignature__DelegateSignature" },
+    Trigger_BasicInstructions5 = { "advanced", "BndEvt__Trigger_BasicInstructions5_K2Node_ActorBoundEvent_52_ActorBeginOverlapSignature__DelegateSignature" },
 }
 
-local board = { lvl = nil, items = {}, hover = nil, acc = 0.0, lastClick = 0.0, clock = 0.0, lit = false }
+local COMP_MENUS = {
+    BP_DugVrMenu_C = {
+        { "Box6rbutton", "right holster >", "BndEvt__Box6_K2Node_ComponentBoundEvent_7_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Box1lbutton", "< right holster", "BndEvt__Box1_K2Node_ComponentBoundEvent_6_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "backrightbutton", "back holster >", "BndEvt__Box5_K2Node_ComponentBoundEvent_5_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "backleftbutton", "< back holster", "BndEvt__Box2_K2Node_ComponentBoundEvent_4_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Box4rbutton", "left holster >", "BndEvt__Box4_K2Node_ComponentBoundEvent_3_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Box3lbutton", "< left holster", "BndEvt__Box3_K2Node_ComponentBoundEvent_2_ComponentBeginOverlapSignature__DelegateSignature" },
+    },
+    BP_DugVrRndOption_C = {
+        { "NonMovinButton", "non-moving enemies", "BndEvt__BP_DugVrRndOption_NonMovinButton_K2Node_ComponentBoundEvent_5_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "InnocentVictimsbutton", "innocent victims", "BndEvt__BP_DugVrRndOption_InnocentVictimsbutton_K2Node_ComponentBoundEvent_3_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "wavebuttonplus", "waves +", "BndEvt__wavebuttonplus_K2Node_ComponentBoundEvent_17_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "WaveButtonminus", "waves -", "BndEvt__WaveButtonminus_K2Node_ComponentBoundEvent_16_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "BOXERSbutton", "boxers", "BndEvt__bOXERSbutton_K2Node_ComponentBoundEvent_15_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "SLASHERSersbutton", "slashers", "BndEvt__SLASHERSersbutton_K2Node_ComponentBoundEvent_14_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Shootersbutton", "shooters", "BndEvt__Shootersbutton_K2Node_ComponentBoundEvent_13_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Brutalbutton", "brutal", "BndEvt__Brutalbutton_K2Node_ComponentBoundEvent_12_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Hardbutton", "hard", "BndEvt__Hardbutton_K2Node_ComponentBoundEvent_11_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Easybutton", "easy", "BndEvt__Easybutton_K2Node_ComponentBoundEvent_9_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "Normalbutton", "normal", "BndEvt__Normalbutton_K2Node_ComponentBoundEvent_7_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "poolplusbutton", "enemy pool +", "BndEvt__Box6_K2Node_ComponentBoundEvent_7_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "poolminusbutton", "enemy pool -", "BndEvt__Box1_K2Node_ComponentBoundEvent_6_ComponentBeginOverlapSignature__DelegateSignature" },
+        { "VeryEasybutton", "very easy", "BndEvt__Box2_K2Node_ComponentBoundEvent_4_ComponentBeginOverlapSignature__DelegateSignature" },
+    },
+}
+
+local board = { items = {}, sig = "", hover = nil, acc = 0.0, lastClick = 0.0, clock = 0.0, lit = false }
+
+local ZERO = { X = 0.0, Y = 0.0, Z = 0.0 }
+local WORLD_AXES = { { X = 1, Y = 0, Z = 0 }, { X = 0, Y = 1, Z = 0 }, { X = 0, Y = 0, Z = 1 } }
 
 local function axes3(c)
     local f, r, u = c:GetForwardVector(), c:GetRightVector(), c:GetUpVector()
     return { { X = f.X, Y = f.Y, Z = f.Z }, { X = r.X, Y = r.Y, Z = r.Z }, { X = u.X, Y = u.Y, Z = u.Z } }
 end
 
-local function boxOf(a)
+local function compBox(cc, pad)
+    local ok, ext = pcall(function() return cc:GetScaledBoxExtent() end)
+    if not ok or not ext or not ext.X then return nil end
+    local c = cc:K2_GetComponentLocation()
+    return { c = { X = c.X, Y = c.Y, Z = c.Z }, ax = axes3(cc), e = { ext.X + pad, ext.Y + pad, ext.Z + pad } }
+end
+
+local function cubeAt(cc, half)
+    local c = cc:K2_GetComponentLocation()
+    return { c = { X = c.X, Y = c.Y, Z = c.Z }, ax = WORLD_AXES, e = { half, half, half } }
+end
+
+local function actorBox(a)
     local cc = get(a, "CollisionComponent")
     if cc then
-        local ok, ext = pcall(function() return cc:GetScaledBoxExtent() end)
-        if ok and ext and ext.X then
-            local c = cc:K2_GetComponentLocation()
-            return { c = { X = c.X, Y = c.Y, Z = c.Z }, ax = axes3(cc), e = { ext.X + 2, ext.Y + 2, ext.Z + 2 } }
-        end
+        local b = compBox(cc, 2)
+        if b then return b end
     end
     local o, e = {}, {}
     a:GetActorBounds(false, o, e, false)
     if not o.X or not e.X then return nil end
-    return { c = { X = o.X, Y = o.Y, Z = o.Z }, ax = { { X = 1, Y = 0, Z = 0 }, { X = 0, Y = 1, Z = 0 }, { X = 0, Y = 0, Z = 1 } }, e = { e.X + 2, e.Y + 2, e.Z + 2 } }
+    return { c = { X = o.X, Y = o.Y, Z = o.Z }, ax = WORLD_AXES, e = { e.X + 2, e.Y + 2, e.Z + 2 } }
 end
 
-local function refreshBoard()
-    local lvl = FindFirstOf("Map_Beta_Basement_C")
-    if not valid(lvl) then
-        board.lvl = nil
-        board.items = {}
-        board.hover = nil
-        return
-    end
-    if board.lvl and same(board.lvl, lvl) and #board.items > 0 then return end
-    board.lvl = lvl
-    board.items = {}
+local function handNow()
+    local h = FindFirstOf("GraspingHand_C")
+    if valid(h) then return h end
+    return nil
+end
+
+local function callBp(obj, fn, ...)
+    local f = obj[fn]
+    if not f then return false end
+    f(obj, ...)
+    return true
+end
+
+local function addLevelBoard(items, lvl)
     for _, cls in ipairs({ "TriggerBox", "TriggerVolume" }) do
         local list = FindAllOf(cls)
         if list then
             for _, a in ipairs(list) do
                 if valid(a) then
-                    local n = a:GetFName():ToString()
-                    local def = BOARD[n]
+                    local def = BOARD[a:GetFName():ToString()]
                     if def then
-                        local ok, b = pcall(boxOf, a)
-                        if ok and b then board.items[#board.items + 1] = { actor = a, label = def[1], fn = def[2], box = b } end
+                        local ok, b = pcall(actorBox, a)
+                        if ok and b then
+                            items[#items + 1] = { owner = a, label = def[1], box = b, act = function(h) return callBp(lvl, def[2], a, h) end }
+                        end
                     end
                 end
             end
         end
     end
-    local missing = 0
-    for _, it in ipairs(board.items) do
-        local ok, f = pcall(function() return lvl[it.fn] end)
-        if not ok or not f then missing = missing + 1 end
+end
+
+local function addCompMenus(items, list, defs)
+    for _, m in ipairs(list) do
+        for _, d in ipairs(defs) do
+            local comp = get(m, d[1])
+            if comp then
+                local ok, b = pcall(compBox, comp, 1)
+                if ok and b then
+                    items[#items + 1] = { owner = m, label = d[2], box = b, act = function(h)
+                        local tip = get(h, "Fingertip")
+                        if not tip then return false end
+                        return callBp(m, d[3], comp, h, tip, 0, false, {})
+                    end }
+                end
+            end
+        end
     end
-    log("level board ready, " .. #board.items .. " spots, " .. missing .. " missing")
+end
+
+local function addDisclaimers(items, list)
+    for _, a in ipairs(list) do
+        local btn = get(a, "button")
+        if btn then
+            local ok, b = pcall(cubeAt, btn, 14)
+            if ok and b then
+                items[#items + 1] = { owner = a, label = "continue", box = b, act = function(h)
+                    local root = get(h, "RootComponent")
+                    return callBp(a, "ReceiveHit", btn, h, root, false, ZERO, ZERO, ZERO, {})
+                end }
+            end
+        end
+    end
+end
+
+local function liveList(cls)
+    local out = {}
+    local list = FindAllOf(cls)
+    if list then for _, a in ipairs(list) do if valid(a) then out[#out + 1] = a end end end
+    return out
+end
+
+local function refreshBoard()
+    local lvl = FindFirstOf("Map_Beta_Basement_C")
+    if not valid(lvl) then lvl = nil end
+    local found = {}
+    for cls, defs in pairs(COMP_MENUS) do found[#found + 1] = { list = liveList(cls), defs = defs } end
+    local discs = liveList("BPdisclaimer_C")
+    local sig = lvl and string.format("%x", lvl:GetAddress()) or "-"
+    for _, f in ipairs(found) do for _, m in ipairs(f.list) do sig = sig .. string.format(":%x", m:GetAddress()) end end
+    for _, d in ipairs(discs) do sig = sig .. string.format(";%x", d:GetAddress()) end
+    if sig == board.sig then return end
+    board.sig = sig
+    local items = {}
+    if lvl then pcall(addLevelBoard, items, lvl) end
+    for _, f in ipairs(found) do
+        local okW, eW = pcall(addCompMenus, items, f.list, f.defs)
+        if not okW then log("menu failed: " .. tostring(eW)) end
+    end
+    pcall(addDisclaimers, items, discs)
+    board.items = items
+    board.hover = nil
+    if #items > 0 then log("clickable menus ready, " .. #items .. " spots") end
 end
 
 local function rayBox(o, d, b)
@@ -1060,7 +1171,7 @@ local function pick(p)
     local fr = camFrame(cam)
     local best, bt = nil, 450
     for _, it in ipairs(board.items) do
-        if valid(it.actor) then
+        if valid(it.owner) then
             local t = rayBox(fr.C, fr.F, it.box)
             if t and t < bt then best, bt = it, t end
         end
@@ -1102,20 +1213,23 @@ boardHover = function(p, dt)
 end
 
 local function press(it)
-    if not it or not valid(board.lvl) then return false end
-    local hand = FindFirstOf("GraspingHand_C")
-    if not valid(hand) then log("no hand to press " .. it.label .. " with") return false end
-    local lvl = board.lvl
-    local f = lvl[it.fn]
-    if not f then log("board function missing for " .. it.label) return false end
-    f(lvl, it.actor, hand)
+    if not it or not valid(it.owner) then return false end
+    local hand = handNow()
+    if not hand then log("no hand to press " .. it.label .. " with") return false end
+    local ok, done = pcall(it.act, hand)
+    if not ok then log("couldn't press " .. it.label .. ": " .. tostring(done)) return false end
+    if not done then log("nothing to call for " .. it.label) return false end
     log("pressed " .. it.label)
     return true
 end
 
+local clickMaps = nil
+
 local function clickBoard()
     local p = pawn()
-    if not p or #board.items == 0 then return end
+    if not p then return end
+    if clickMaps and clickMaps(p) then return end
+    if #board.items == 0 then return end
     if board.clock - board.lastClick < 0.3 then return end
     local it = pick(p)
     if not it then return end
@@ -1124,10 +1238,109 @@ local function clickBoard()
 end
 
 local function startBoard()
-    if #board.items == 0 then return end
     for _, it in ipairs(board.items) do
         if it.label == "start" then press(it) return end
     end
+end
+
+local refreshAt = 0.0
+
+
+local MAPS = {
+    { "main room", "Map_Beta_Basement" },
+    { "restart this map", nil },
+    { "paint thinner", "Map_Beta_Apartment" },
+    { "heartbreaker", "Map_CompoundArena" },
+    { "jumper", "Map_Arena_Jumper" },
+    { "believer", "Map_SlumArena" },
+    { "homewrecker", "Map_Homewrecker_Arena" },
+    { "dreamcatcher", "Map_Beta_WoodsArena" },
+    { "white noise", "Map_Sandbox" },
+    { "black site", "Map_Sandbox_Nu_OPT" },
+    { "cold roller", "Map_FuturisticSandbox" },
+    { "gray matter", "Map_Fy_World" },
+    { "doppelganger", "Map_Doppleganger" },
+}
+
+local maps = { open = false, sel = 1, here = "", leaving = false }
+
+local function levelName(p)
+    if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    local ok, n = pcall(function() return gstat:GetCurrentLevelName(p, true):ToString() end)
+    if ok and n then return n end
+    return ""
+end
+
+local function drawMaps(p)
+    if not valid(hud.maps) then
+        local ok, a = pcall(spawnText, p, "", 0.26, { R = 235, G = 235, B = 235, A = 255 }, 1, 1)
+        if not ok then log("map menu text failed: " .. tostring(a)) return end
+        hud.maps = a
+        pcall(function() hud.maps.RootComponent:K2_SetRelativeLocationAndRotation({ X = 12.0, Y = 0.0, Z = 0.6 }, { Pitch = 0.0, Yaw = 180.0, Roll = 0.0 }, false, {}, true) end)
+    end
+    local lines = { "where to?", " " }
+    for i, m in ipairs(MAPS) do
+        local name = m[1]
+        if m[2] and m[2] == maps.here then name = name .. " (here)" end
+        if i == maps.sel then lines[#lines + 1] = "> " .. name .. " <" else lines[#lines + 1] = name end
+    end
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = "scroll to pick, click to go"
+    pcall(function() hud.maps.TextRender:K2_SetText(FText(table.concat(lines, "<br>"))) end)
+    pcall(function() hud.maps:SetActorHiddenInGame(false) end)
+end
+
+local function hideMaps()
+    maps.open = false
+    if valid(hud.maps) then pcall(function() hud.maps:SetActorHiddenInGame(true) end) end
+end
+
+local function openMaps(p)
+    maps.open = true
+    maps.here = levelName(p)
+    drawMaps(p)
+end
+
+local function travel(p)
+    local m = MAPS[maps.sel]
+    if not m or maps.leaving then return end
+    local target = m[2] or maps.here
+    if target == "" then return end
+    hideMaps()
+    maps.leaving = true
+    if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    pcall(function() gstat:SetGlobalTimeDilation(p, 1.0) end)
+    dil, dilSet = 1.0, 1.0
+    pcall(function() p.CustomTimeDilation = 1.0 end)
+    pcall(function() p:CallLoadingScreen(0) end)
+    log("going to " .. target)
+    later(2200, function()
+        maps.leaving = false
+        local q = pawn() or p
+        gstat:OpenLevel(q, FName(target), true, "")
+    end)
+end
+
+local function wheel(pc, keyName)
+    local ok, v = pcall(function() return pc:WasInputKeyJustPressed({ KeyName = FName(keyName) }) end)
+    return ok and v == true
+end
+
+mapTick = function(p, pc)
+    if not maps.open or not valid(pc) then return end
+    local step = 0
+    if wheel(pc, "MouseScrollUp") then step = step - 1 end
+    if wheel(pc, "MouseScrollDown") then step = step + 1 end
+    if step ~= 0 then
+        maps.sel = ((maps.sel - 1 + step) % #MAPS) + 1
+        drawMaps(p)
+    end
+end
+
+clickMaps = function(p)
+    if not maps.open then return false end
+    travel(p)
+    return true
 end
 
 local function track()
@@ -1136,7 +1349,10 @@ local function track()
     hookTick()
     remapFire()
     ensureHud(p)
-    pcall(refreshBoard)
+    if board.clock >= refreshAt then
+        refreshAt = board.clock + 1.5
+        pcall(refreshBoard)
+    end
     for _, g in ipairs({ current, get(p, "RighthndGrippedactor"), get(p, "LefthndGrippedactor") }) do
         if valid(g) and className(g):lower():find("skel") then pcall(topUp, g) end
     end
@@ -1177,7 +1393,7 @@ RegisterKeyBind(Key.TAB, function()
     now(function()
         local p = pawn()
         if not p then return end
-        if menuOpen then closeMenu(p) else menuOpen = true renderMenu(p) end
+        if maps.open then hideMaps() else openMaps(p) end
     end)
 end)
 
@@ -1215,6 +1431,11 @@ RegisterKeyBind(Key.C, function() crouchToggle = not crouchToggle end)
 
 RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, function() now(clickBoard) end)
 
-RegisterKeyBind(Key.RETURN, function() now(startBoard) end)
+RegisterKeyBind(Key.RETURN, function()
+    now(function()
+        local p = pawn()
+        if p and maps.open then travel(p) else startBoard() end
+    end)
+end)
 
 log("loaded")
