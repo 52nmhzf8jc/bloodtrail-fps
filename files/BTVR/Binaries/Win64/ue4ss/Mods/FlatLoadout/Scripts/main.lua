@@ -1029,7 +1029,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.5", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.6", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -1357,11 +1357,9 @@ local MAPS = {
     { "cold roller", "Map_FuturisticSandbox" },
     { "gray matter", "Map_Fy_World" },
     { "doppelganger", "Map_Doppleganger" },
-    { "playground", "Map_Sandbox", "playground" },
 }
 
 local maps = { open = false, sel = 1, here = "", leaving = false }
-local PG = { want = false, active = false, built = nil, building = false, data = nil, err = false }
 
 local function levelName(p)
     if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
@@ -1380,7 +1378,7 @@ local function drawMaps(p)
     local lines = { "where to?", " " }
     for i, m in ipairs(MAPS) do
         local name = m[1]
-        if m[2] and m[2] == maps.here and ((m[3] ~= nil) == PG.active) then name = name .. " (here)" end
+        if m[2] and m[2] == maps.here then name = name .. " (here)" end
         if i == maps.sel then lines[#lines + 1] = "> " .. name .. " <" else lines[#lines + 1] = name end
     end
     lines[#lines + 1] = " "
@@ -1404,8 +1402,6 @@ local function travel(p)
     local m = MAPS[maps.sel]
     if not m or maps.leaving then return end
     local target = m[2] or maps.here
-    if m[2] then PG.want = m[3] == "playground" end
-    PG.since = board.clock
     if target == "" then return end
     hideMaps()
     maps.leaving = true
@@ -1484,7 +1480,6 @@ end
 pausedNow = isPaused
 
 
-local PGX = (function()
 local function modDir()
     local ok, src = pcall(function() return debug.getinfo(1, "S").source end)
     if ok and type(src) == "string" then
@@ -1495,352 +1490,12 @@ local function modDir()
     return "ue4ss\\Mods\\FlatLoadout"
 end
 
-local function pgData()
-    if PG.data then return PG.data end
-    local f, e = loadfile(modDir() .. "\\playground\\mesh.lua")
-    if not f then log("playground data missing: " .. tostring(e)) return nil end
-    PG.data = f()
-    return PG.data
-end
-
-local IDENT = { Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 }, Translation = { X = 0.0, Y = 0.0, Z = 0.0 }, Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 } }
-
-local function quatOf(r)
-    local p, y, rl = math.rad(r.Pitch or 0) * 0.5, math.rad(r.Yaw or 0) * 0.5, math.rad(r.Roll or 0) * 0.5
-    local sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(rl), math.cos(rl)
-    return { X = cr * sp * sy - sr * cp * cy, Y = -cr * sp * cy - sr * cp * sy, Z = cr * cp * sy - sr * sp * cy, W = cr * cp * cy + sr * sp * sy }
-end
-
-local function spawnActor(p, cls, loc, rot, scale, before)
-    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
-    local t = {
-        Rotation = quatOf(rot or { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 }),
-        Translation = loc or { X = 0.0, Y = 0.0, Z = 0.0 },
-        Scale3D = scale or { X = 1.0, Y = 1.0, Z = 1.0 },
-    }
-    local a = gs:BeginDeferredActorSpawnFromClass(p, cls, t, 1, nil)
-    if before then before(a) end
-    a = gs:FinishSpawningActor(a, t)
-    return a
-end
-
-local function findClass(path, ...)
-    local c = StaticFindObject(path)
-    if valid(c) then return c end
-    for _, asset in ipairs({ ... }) do
-        local ok, r = pcall(LoadAsset, asset)
-        if not ok then log("load " .. asset .. " failed: " .. tostring(r)) end
-        c = StaticFindObject(path)
-        if valid(c) then return c end
-        if ok and valid(r) and asset == path then return r end
-    end
-    return nil
-end
-
-local function prepHost()
-    for _, a in ipairs(FindAllOf("StaticMeshActor") or {}) do
-        if valid(a) then
-            local n = a:GetFName():ToString()
-            if n == "Cube_2" or n == "Plane_2" then
-                pcall(function() a:SetActorHiddenInGame(true) end)
-                pcall(function() a:SetActorEnableCollision(false) end)
-            elseif n == "sm_large_floor_general_4" then
-                pcall(function() a:SetActorHiddenInGame(true) end)
-            elseif n == "overridden" or n == "Shape_QuadPyramid_2" or n:find("^sm_large_floor_general") then
-                pcall(function() a:SetActorHiddenInGame(true) end)
-                pcall(function() a:SetActorEnableCollision(false) end)
-                pcall(function() a.StaticMeshComponent:SetCollisionEnabled(0) end)
-            end
-        end
-    end
-    for _, a in ipairs(FindAllOf("BP_SmartBag_C") or {}) do
-        if valid(a) then pcall(function() a:K2_DestroyActor() end) end
-    end
-    for _, a in ipairs(FindAllOf("PhysicsProp_C") or {}) do
-        if valid(a) then pcall(function() a:K2_DestroyActor() end) end
-    end
-    for _, a in ipairs(FindAllOf("PostProcessVolume") or {}) do
-        if valid(a) then pcall(function() a.bEnabled = false end) end
-    end
-end
-
-local function addSky(p)
-    local sun = nil
-    local dl = findClass("/Script/Engine.DirectionalLight")
-    if dl then
-        local ok, a = pcall(spawnActor, p, dl, { X = 0.0, Y = 0.0, Z = 900.0 }, { Pitch = -48.0, Yaw = 35.0, Roll = 0.0 }, nil, function(sa)
-            pcall(function() sa.LightComponent.Mobility = 2 end)
-        end)
-        if ok and valid(a) then
-            sun = a
-            local c = a.LightComponent
-            pcall(function() c:SetMobility(2) end)
-            pcall(function() c:SetIntensity(3.5) end)
-            pcall(function() c:SetLightColor({ R = 1.0, G = 0.94, B = 0.86, A = 1.0 }, true) end)
-            pcall(function() c:SetCastShadows(true) end)
-        end
-    end
-    local skyCls = findClass("/Engine/EngineSky/BP_Sky_Sphere.BP_Sky_Sphere_C", "/Engine/EngineSky/BP_Sky_Sphere.BP_Sky_Sphere", "/Engine/EngineSky/BP_Sky_Sphere.BP_Sky_Sphere_C", "/Engine/EngineSky/BP_Sky_Sphere")
-    if skyCls then
-        local ok, a = pcall(spawnActor, p, skyCls, { X = 0.0, Y = 0.0, Z = 0.0 })
-        if ok and valid(a) and sun then
-            pcall(function() a["Directional light actor"] = sun end)
-            pcall(function() a:RefreshMaterial() end)
-        end
-    else
-        log("no sky sphere class")
-    end
-    local sl = findClass("/Script/Engine.SkyLight")
-    if sl then
-        local ok, a = pcall(spawnActor, p, sl, { X = 0.0, Y = 0.0, Z = 600.0 })
-        if ok and valid(a) then
-            local c = a.LightComponent
-            pcall(function() c:SetMobility(2) end)
-            pcall(function() c:SetIntensity(1.2) end)
-            later(1500, function() if valid(c) then c:RecaptureSky() end end)
-        end
-    end
-end
-
-local function makeMaterial(p, pmc, idx, base, dir, tex, cache, params)
-    local mid = nil
-    local ok, e = pcall(function() mid = pmc:CreateDynamicMaterialInstance(idx, base, FName("None")) end)
-    if not ok or not valid(mid) then log("material failed for " .. tex .. ": " .. tostring(e)) return end
-    local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-    for _, pair in ipairs(params) do
-        local fileKey = tex .. pair[2]
-        local t = cache[fileKey]
-        if not valid(t) then
-            pcall(function() t = krl:ImportFileAsTexture2D(p, dir .. "\\playground\\" .. fileKey .. ".png") end)
-            cache[fileKey] = t
-        end
-        if valid(t) then pcall(function() mid:SetTextureParameterValue(FName(pair[1]), t) end) else log("texture missing " .. fileKey) end
-    end
-end
-
-local function vecs(flat, n)
-    local out = {}
-    for i = 1, #flat, n do
-        if n == 3 then out[#out + 1] = { X = flat[i], Y = flat[i + 1], Z = flat[i + 2] }
-        else out[#out + 1] = { X = flat[i], Y = flat[i + 1] } end
-    end
-    return out
-end
-
-local function blockedAt(d, x, y, pad)
-    if math.abs(x) > 700 or math.abs(y) > 700 then return true end
-    for _, b in ipairs(d.boxes) do
-        if x > b[1] - pad and x < b[4] + pad and y > b[2] - pad and y < b[5] + pad then return true end
-    end
-    return false
-end
-
-local function freeSpot(d, x, y, pad)
-    if not blockedAt(d, x, y, pad) then return x, y, false end
-    for r = 40, 700, 30 do
-        for a = 0, 345, 15 do
-            local nx, ny = x + r * math.cos(math.rad(a)), y + r * math.sin(math.rad(a))
-            if not blockedAt(d, nx, ny, pad) then return nx, ny, true end
-        end
-    end
-    return x, y, false
-end
-
-local function settle(d, a, pad)
-    if not valid(a) then return false end
-    local l = a:K2_GetActorLocation()
-    local x, y, moved = freeSpot(d, l.X, l.Y, pad)
-    if moved then pcall(function() a:K2_SetActorLocation({ X = x, Y = y, Z = l.Z }, false, {}, true) end) end
-    return moved
-end
-
-
-local function solidBox(p, cube, x, y, z, hx, hy, hz, yaw)
-    local cls = findClass("/Script/Engine.StaticMeshActor")
-    local a = spawnActor(p, cls, { X = x, Y = y, Z = z }, { Pitch = 0.0, Yaw = yaw or 0.0, Roll = 0.0 }, { X = hx / 50.0, Y = hy / 50.0, Z = hz / 50.0 }, function(sa)
-        pcall(function() sa.StaticMeshComponent.Mobility = 2 end)
-    end)
-    local c = a.StaticMeshComponent
-    c:SetMobility(2)
-    c:SetStaticMesh(cube)
-    pcall(function() c:SetCollisionProfileName(FName("BlockAll"), true) end)
-    pcall(function() c:SetCollisionEnabled(3) end)
-    a:SetActorHiddenInGame(true)
-    return a
-end
-
-local function addCollision(p, d)
-    local cube = findClass("/Engine/BasicShapes/Cube.Cube", "/Engine/BasicShapes/Cube.Cube")
-    if not cube then log("no cube mesh for collision") return 0 end
-    local n = 0
-    local ok, e = pcall(function()
-        solidBox(p, cube, 0.0, 0.0, -49.4, 20000.0, 20000.0, 50.0, 0.0)
-        for _, w in ipairs({ { 20025, 0, 25, 20050 }, { -20025, 0, 25, 20050 }, { 0, 20025, 20050, 25 }, { 0, -20025, 20050, 25 } }) do
-            solidBox(p, cube, w[1], w[2], 400.0, w[3], w[4], 400.0, 0.0)
-        end
-        for _, c in ipairs(d.cols or {}) do
-            local b = solidBox(p, cube, c[1], c[2], c[3], c[4], c[5], c[6], c[7])
-            n = n + 1
-            if n == 1 then
-                local l = b:K2_GetActorLocation()
-                local sc = b:GetActorScale3D()
-                local ce, r0, r2 = -1, -1, -1
-                pcall(function() ce = b.StaticMeshComponent:GetCollisionEnabled() end)
-                pcall(function() r0 = b.StaticMeshComponent:GetCollisionObjectType() end)
-                log(string.format("first box at %.0f %.0f %.0f scale %.2f %.2f %.2f want %.0f %.0f %.0f coll %s type %s", l.X, l.Y, l.Z, sc.X, sc.Y, sc.Z, c[1], c[2], c[3], tostring(ce), tostring(r0)))
-            end
-        end
-        for _, nm in ipairs({ "VRRootReference", "CapsuleComponent" }) do
-            local cap = get(p, nm)
-            if cap then
-                local wo = nil
-                pcall(function() wo = cap.bUseWalkingCollisionOverride end)
-                if wo ~= nil then log(nm .. " walking override was " .. tostring(wo)) end
-                pcall(function() cap.bUseWalkingCollisionOverride = false end)
-                pcall(function() cap:SetCollisionResponseToChannel(0, 2) end)
-                pcall(function() cap:SetCollisionResponseToChannel(1, 2) end)
-                local ce, ws, wd, ot = -1, -1, -1, -1
-                pcall(function() ce = cap:GetCollisionEnabled() end)
-                pcall(function() ws = cap:GetCollisionResponseToChannel(0) end)
-                pcall(function() wd = cap:GetCollisionResponseToChannel(1) end)
-                pcall(function() ot = cap:GetCollisionObjectType() end)
-                local cl = cap:K2_GetComponentLocation()
-                local pl = p:K2_GetActorLocation()
-                log(string.format("%s coll %s static %s dynamic %s type %s at %.0f %.0f %.0f actor %.0f %.0f %.0f", nm, tostring(ce), tostring(ws), tostring(wd), tostring(ot), cl.X, cl.Y, cl.Z, pl.X, pl.Y, pl.Z))
-            end
-        end
-    end)
-    if not ok then log("collision failed: " .. tostring(e)) end
-    return n
-end
-
-local function growNav(p)
-    local old = FindFirstOf("NavMeshBoundsVolume")
-    if not valid(old) then log("no nav bounds") return end
-    local o, e = {}, {}
-    old:GetActorBounds(false, o, e, false)
-    if not e.X or e.X < 1 then log("nav bounds empty") return end
-    local bc = old.BrushComponent
-    local okB, br = pcall(function() return old.Brush end)
-    local okS, bs = pcall(function() return bc.BrushBodySetup end)
-    log("nav brush " .. tostring(okB and valid(br)) .. " bodysetup " .. tostring(okS and valid(bs)))
-    local cls = findClass("/Script/NavigationSystem.NavMeshBoundsVolume")
-    local l = old:K2_GetActorLocation()
-    local sc = old:GetActorScale3D()
-    local a = spawnActor(p, cls, { X = l.X, Y = l.Y, Z = l.Z }, nil, { X = sc.X * 3950.0 / e.X, Y = sc.Y * 3950.0 / e.Y, Z = sc.Z }, function(na)
-        if okB and valid(br) then local ok1, e1 = pcall(function() na.Brush = br end) if not ok1 then log("brush copy failed: " .. tostring(e1)) end end
-        local ok2, e2 = pcall(function() na.BrushComponent.Brush = br end)
-        if not ok2 then log("brush comp copy failed: " .. tostring(e2)) end
-        if okS and valid(bs) then local ok3, e3 = pcall(function() na.BrushComponent.BrushBodySetup = bs end) if not ok3 then log("bodysetup copy failed: " .. tostring(e3)) end end
-    end)
-    local o2, e2 = {}, {}
-    pcall(function() a:GetActorBounds(false, o2, e2, false) end)
-    log(string.format("nav area %.0f -> %.0f", e.X, e2.X or -1))
-    local cm = FindFirstOf("CheatManager")
-    if valid(cm) then
-        local ok4, e4 = pcall(function() cm:RebuildNavigation() end)
-        log("nav rebuild " .. (ok4 and "asked" or tostring(e4)))
-    else
-        log("no cheat manager for nav rebuild")
-    end
-end
-
-local function shootersOn()
-    local co = FindFirstOf("BP_AiCoordinator_C")
-    if valid(co) then pcall(function() co.SpawnShooters = true end) end
-    for _, r in ipairs(FindAllOf("BP_DugVrRndOption_C") or {}) do
-        if valid(r) then
-            pcall(function() r.SpawnShooters = true end)
-            pcall(function() r:InitializeEnemyTypes() end)
-        end
-    end
-end
-
-local function buildPlayground(lvlAddr)
-    local p = pawn()
-    local d = pgData()
-    if not p or not d then PG.building = false return end
-    local dir = modDir()
-    prepHost()
-    local pmcCls = findClass("/Script/ProceduralMeshComponent.ProceduralMeshComponent")
-    local actorCls = findClass("/Script/Engine.Actor")
-    if not pmcCls or not actorCls then log("procedural mesh not available") PG.building = false return end
-    local holder = spawnActor(p, actorCls, { X = 0.0, Y = 0.0, Z = 0.0 })
-    local pmc = holder:AddComponentByClass(pmcCls, false, IDENT, false)
-    if not valid(pmc) then log("couldn't add mesh component") PG.building = false return end
-    pcall(function() pmc.bUseComplexAsSimpleCollision = true end)
-    local base = findClass("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial", "/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial", "/Game/AbandonedRoom/Materials/M_Bed.M_Bed", "/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial")
-    local params = { { "Albedo", "_c" }, { "Normal", "_n" }, { "RMA", "_m" } }
-    if base then
-        log("playground material " .. base:GetFullName())
-    else
-        base = StaticFindObject("/Game/Megascans/Surfaces/Concrete_Wall_2x2_M_01/Mi_Sandbox_ConcreteWall.Mi_Sandbox_ConcreteWall")
-        params = { { "Albedo", "_c" }, { "Normal", "_n" } }
-        if valid(base) then log("playground using fallback material") else base = nil end
-    end
-    local cache = {}
-    for i, s in ipairs(d) do
-        local tans = {}
-        for k = 1, #s.t, 3 do
-            tans[#tans + 1] = { TangentX = { X = s.t[k], Y = s.t[k + 1], Z = s.t[k + 2] }, bFlipTangentY = s.f[(k + 2) // 3] == 1 }
-        end
-        local ok, e = pcall(function()
-            pmc:CreateMeshSection_LinearColor(i - 1, vecs(s.v, 3), s.i, vecs(s.n, 3), vecs(s.u, 2), {}, {}, {}, {}, tans, true)
-        end)
-        if not ok then log("section " .. s.tex .. " failed: " .. tostring(e)) end
-        if base then makeMaterial(p, pmc, i - 1, base, dir, s.tex, cache, params) end
-    end
-    if not base then log("no base material, using default") end
-    local texN = 0
-    for _, t in pairs(cache) do if valid(t) then texN = texN + 1 end end
-    log("playground textures loaded: " .. texN)
-    pcall(function() pmc:SetCollisionProfileName(FName("BlockAll"), true) end)
-    local cn = addCollision(p, d)
-    log("playground collision boxes " .. cn)
-    pcall(shootersOn)
-    addSky(p)
-    local n = 0
-    for _, sp in ipairs(FindAllOf("Bp_NpcSpawner_C") or {}) do if settle(d, sp, 75) then n = n + 1 end end
-    for _, a in ipairs(FindAllOf("BP_NPC_Man_C") or {}) do settle(d, a, 75) end
-    settle(d, p, 60)
-    PG.built = lvlAddr
-    PG.active = true
-    PG.building = false
-    log("playground built, moved " .. n .. " spawners")
-end
-
-local function pgTrack(p)
-    if PG.building or maps.leaving then return end
-    local here = levelName(p)
-    if here ~= "Map_Sandbox" then
-        PG.active = false
-        if here ~= "" and board.clock - (PG.since or -100) > 8 then PG.want = false end
-        return
-    end
-    if not PG.want then PG.active = false return end
-    local lvl = FindFirstOf("Map_Sandbox_C")
-    if not valid(lvl) then return end
-    local addr = lvl:GetAddress()
-    if PG.built == addr then return end
-    PG.building = true
-    later(900, function()
-        local ok, e = pcall(buildPlayground, addr)
-        if not ok then
-            PG.building = false
-            PG.built = addr
-            log("playground failed: " .. tostring(e))
-        end
-    end)
-end
-    return { modDir = modDir, pgTrack = pgTrack }
-end)()
-
 local PMX = (function()
 
 local FOV_MIN, FOV_MAX = 60, 120
 
 local function settingsPath()
-    return PGX.modDir() .. "\\settings.txt"
+    return modDir() .. "\\settings.txt"
 end
 
 local function loadSettings()
@@ -2006,7 +1661,6 @@ local function track()
         later(1500, function() local q = pawn() if q then resetHands(q) end end)
     end
     ensureHud(p)
-    pcall(PGX.pgTrack, p)
     if board.clock >= refreshAt then
         refreshAt = board.clock + 1.5
         pcall(refreshBoard)
