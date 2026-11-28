@@ -710,6 +710,63 @@ local mapTick = nil
 local mapErr = false
 local boardErr = false
 
+local ADS_FOV_DROP = 18.0
+local ads = { amt = 0.0, goal = nil, ref = nil, refFor = nil, fov = nil, fovSet = nil, err = false }
+local placeHudLater = nil
+
+local function adsRef(gun)
+    if ads.refFor and same(ads.refFor, gun) then return ads.ref end
+    ads.refFor = gun
+    ads.ref = nil
+    local mesh = (aim and same(aim.actor, gun) and aim.mesh) or meshOf(gun)
+    if not mesh then return nil end
+    local s = findSocket(mesh, { "Scope", "Sight", "IronSight", "RearSight", "ADS" })
+    local lift = 0.6
+    if not s then
+        s = findSocket(mesh, { "Muzzle" })
+        lift = mode == "pistol" and 3.2 or 5.0
+    end
+    if not s then return nil end
+    ads.ref = { mesh = mesh, sock = FName(s), lift = lift }
+    log("ads lines up " .. s .. " on " .. key(gun))
+    return ads.ref
+end
+
+local function adsStep(p, pc, fr, dt)
+    local want = 0
+    if valid(pc) and valid(current) and (mode == "pistol" or mode == "rifle") and aim and same(aim.actor, current) and aim.rot and keyDown(pc, "RightMouseButton") then want = 1 end
+    ads.amt = lerp(ads.amt, want, math.min(1, dt * 12))
+    if math.abs(ads.amt - want) < 0.01 then ads.amt = want end
+    local cam = p.VRReplicatedCamera
+    if not ads.fov then
+        local f = cam.FieldOfView
+        if type(f) == "number" and f > 10 then ads.fov = f end
+    end
+    if ads.fov then
+        local f = ads.fov - ADS_FOV_DROP * ads.amt
+        if not ads.fovSet or math.abs(f - ads.fovSet) > 0.05 then
+            cam:SetFieldOfView(f)
+            ads.fovSet = f
+            if placeHudLater then pcall(placeHudLater, p) end
+        end
+    end
+    if ads.amt <= 0 or not valid(current) or not aim or not same(aim.actor, current) or not aim.rot then
+        ads.goal = nil
+        return
+    end
+    local r = adsRef(current)
+    if not r then return end
+    if want == 1 then
+        local w = r.mesh:GetSocketLocation(r.sock)
+        local l = toLocal(fr, { X = w.X - fr.C.X, Y = w.Y - fr.C.Y, Z = w.Z - fr.C.Z })
+        ads.goal = { X = aim.base.loc.X - (mode == "pistol" and 14.0 or 8.0), Y = poseR.loc.Y - l.Y, Z = poseR.loc.Z - r.lift - l.Z }
+    end
+    if ads.goal then
+        local b = aim.base.loc
+        targetR = { loc = { X = lerp(b.X, ads.goal.X, ads.amt), Y = lerp(b.Y, ads.goal.Y, ads.amt), Z = lerp(b.Z, ads.goal.Z, ads.amt) }, rot = aim.rot }
+    end
+end
+
 local function tick(p, dt)
     if dt <= 0 or dt > 0.25 then dt = 0.016 end
     local pc = p:GetController()
@@ -739,7 +796,7 @@ local function tick(p, dt)
     local vel = p:GetVelocity()
     local spd = math.sqrt(vel.X * vel.X + vel.Y * vel.Y)
     if mc then
-        local want = crouch and SPEED_CROUCH or (sprint and SPEED_SPRINT or SPEED_WALK)
+        local want = (crouch and SPEED_CROUCH or (sprint and SPEED_SPRINT or SPEED_WALK)) * (1.0 - 0.4 * ads.amt)
         speed = lerp(speed, want, math.min(1, dt * 5))
         mc.MaxWalkSpeed = speed
         mc.MaxAcceleration = 1350.0
@@ -751,7 +808,7 @@ local function tick(p, dt)
     local moving = math.min(1, spd / 300)
     bobAmt = lerp(bobAmt, moving, math.min(1, dt * 6))
     bobT = bobT + dt * (sprint and 13.0 or (crouch and 7.0 or 9.5)) * math.max(0.2, moving)
-    local amp = sprint and 1.6 or 0.9
+    local amp = (sprint and 1.6 or 0.9) * (1.0 - 0.85 * ads.amt)
     local bz = math.sin(bobT * 2) * amp * bobAmt
     local by = math.cos(bobT) * amp * 0.6 * bobAmt
 
@@ -769,6 +826,8 @@ local function tick(p, dt)
     if aim and valid(aim.actor) and same(current, aim.actor) and not leftLocked and aim.rot then
         targetR = { loc = aim.base.loc, rot = aim.rot }
     end
+    local okA, eA = pcall(adsStep, p, pc, fr, dt)
+    if not okA and not ads.err then ads.err = true log("ads failed: " .. tostring(eA)) end
 
     if valid(current) then
         local okC, eC = xpcall(converge, debug.traceback, p, current, fr)
@@ -903,6 +962,8 @@ local function placeHud(p)
     if valid(hud.tag) then hud.tag.RootComponent:K2_SetRelativeLocationAndRotation({ X = d, Y = -hw * 0.95, Z = -hh * 0.93 }, face, false, {}, true) end
 end
 
+placeHudLater = placeHud
+
 local hudCleaned = false
 
 local function cleanOldHud(p)
@@ -934,7 +995,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.2", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.0.3", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -1224,10 +1285,12 @@ local function press(it)
 end
 
 local clickMaps = nil
+local pausedNow = nil
 
 local function clickBoard()
     local p = pawn()
     if not p then return end
+    if pausedNow and pausedNow(p) then return end
     if clickMaps and clickMaps(p) then return end
     if #board.items == 0 then return end
     if board.clock - board.lastClick < 0.3 then return end
@@ -1343,6 +1406,35 @@ clickMaps = function(p)
     return true
 end
 
+
+local function isPaused(p)
+    if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    local ok, v = pcall(function() return gstat:IsGamePaused(p) end)
+    return ok and v == true
+end
+
+local function setPaused(p, on)
+    if not valid(gstat) then gstat = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    if on and maps.open then hideMaps() end
+    gstat:SetGamePaused(p, on)
+    if not valid(hud.pause) then
+        local ok, a = pcall(spawnText, p, "paused<br> <br>esc to keep playing", 0.4, { R = 240, G = 240, B = 240, A = 255 }, 1, 1)
+        if not ok then log("pause text failed: " .. tostring(a)) return end
+        hud.pause = a
+        pcall(function() hud.pause.RootComponent:K2_SetRelativeLocationAndRotation({ X = 12.0, Y = 0.0, Z = 0.8 }, { Pitch = 0.0, Yaw = 180.0, Roll = 0.0 }, false, {}, true) end)
+    end
+    pcall(function() hud.pause:SetActorHiddenInGame(not on) end)
+    log(on and "paused" or "unpaused")
+end
+
+local function togglePause()
+    local p = pawn()
+    if not p or maps.leaving then return end
+    setPaused(p, not isPaused(p))
+end
+
+pausedNow = isPaused
+
 local function track()
     local p = pawn()
     if not p then return end
@@ -1437,5 +1529,7 @@ RegisterKeyBind(Key.RETURN, function()
         if p and maps.open then travel(p) else startBoard() end
     end)
 end)
+
+RegisterKeyBind(Key.ESCAPE, function() now(togglePause) end)
 
 log("loaded")
