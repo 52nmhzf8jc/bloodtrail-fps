@@ -689,6 +689,7 @@ end
 
 local ksl = nil
 local convergeErr = false
+local aimIgnore = {}
 
 local function converge(p, gun, fr)
     local fl = get(gun, "FireLoc")
@@ -699,15 +700,25 @@ local function converge(p, gun, fr)
     local s0 = fr.C
     local e0 = { X = s0.X + fr.F.X * 50000, Y = s0.Y + fr.F.Y * 50000, Z = s0.Z + fr.F.Z * 50000 }
     local target = e0
+    local ign = { gun }
+    for _, n in ipairs({ "GraspingHandRight", "GraspingHandLeft" }) do
+        local h = get(p, n)
+        if h then ign[#ign + 1] = h end
+    end
+    for _, a in ipairs(aimIgnore) do if valid(a) then ign[#ign + 1] = a end end
     local hit = {}
     local col = { R = 0, G = 0, B = 0, A = 0 }
-    local ok, wasHit = pcall(function() return ksl:LineTraceSingle(p, s0, e0, 0, false, { gun }, 0, hit, true, col, col, 0.0) end)
+    local ok, wasHit = pcall(function() return ksl:LineTraceSingle(p, s0, e0, 0, false, ign, 0, hit, true, col, col, 0.0) end)
     if ok and wasHit then
         local loc = hit.ImpactPoint or hit.Location
-        if loc and loc.X then target = { X = loc.X, Y = loc.Y, Z = loc.Z } end
+        if loc and loc.X then
+            local dx, dy, dz = loc.X - s0.X, loc.Y - s0.Y, loc.Z - s0.Z
+            if dx * dx + dy * dy + dz * dz > 6400 then target = { X = loc.X, Y = loc.Y, Z = loc.Z } end
+        end
     end
     for _, c in ipairs({ fl, fd }) do
         if c then
+            pcall(function() c:SetUsingAbsoluteRotation(true) end)
             local cl = c:K2_GetComponentLocation()
             local dx, dy, dz = target.X - cl.X, target.Y - cl.Y, target.Z - cl.Z
             if dx * dx + dy * dy + dz * dz > 400 then
@@ -743,7 +754,7 @@ local mapErr = false
 local boardErr = false
 
 local ADS_FOV_DROP = 18.0
-local SET = { fov = nil, arms = "new", loaded = false }
+local SET = { fov = nil, arms = "new", gunz = 0, loaded = false }
 local ads = { amt = 0.0, goal = nil, ref = nil, refFor = nil, fov = nil, fovSet = nil, err = false }
 local placeHudLater = nil
 
@@ -802,16 +813,34 @@ local function adsStep(p, pc, fr, dt)
 end
 
 local RIG = (function()
-    local R = { owned = {}, mag = {}, comp = nil, holder = nil, state = nil, busyUntil = 0.0, clock = 0.0, anims = {}, lens = {}, failed = false, err = false, off = nil, gun = nil, goal = nil, base = nil }
+    local R = { owned = {}, mag = {}, rigs = {}, cur = nil, gun = nil, clock = 0.0, busyUntil = 0.0, failed = {}, err = false, bob = 0.0, bobAmp = 0.0 }
     local IDT = { Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 }, Translation = { X = 0.0, Y = 0.0, Z = 0.0 }, Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 } }
-    local ROT = { Pitch = 0.0, Yaw = -90.0, Roll = 0.0 }
     local SC = 100.0
-    local ANIMS = { idle = "A_Pistol_Idle", walk = "A_Pistol_Walk", fire = "A_Pistol_Fire", fire2 = "A_Pistol_Fire2", fire3 = "A_Pistol_Fire3", reload = "A_Pistol_ReloadFull" }
-    local FIRES = { "fire", "fire2", "fire3" }
-
+    local SETS = {
+        M1911 = {
+            arms = "Arms_M1911", gun = "M1911", tex = "M1911",
+            clips = { idle = "Idle", fire = "Fire", afire = "AimFire", reload = "Reload", empty = "ReloadEmpty", draw = "Draw" },
+            lens = { idle = 4.93, fire = 0.63, afire = 0.63, reload = 2.37, empty = 2.93, draw = 0.83 },
+            eye = 1.6, drop = 0.0, aimPos = { X = -5.0, Y = -5.95, Z = 4.3 }, aimRot = { Pitch = 0.78, Yaw = 0.35, Roll = 1.0 },
+            sfx = { fire = { "M1911_Shoot1", "M1911_Shoot2" }, reload = "M1911_Reload", empty = "M1911_EmptyReload" },
+            rear = { X = 0.0011, Y = 0.028, Z = -0.0579 }, muzzle = { X = -0.003, Y = 0.2149, Z = 0.021 },
+            fwdL = { X = -0.0135, Y = 0.9628, Z = 0.2699 }, upL = { X = -0.017, Y = 0.2697, Z = -0.9628 },
+            kick = { cam = 2.4, back = 2.2, pitch = 6.0 },
+        },
+        AKM = {
+            arms = "Arms_AKM", gun = "AKM", tex = "AKM",
+            clips = { idle = "Idle", fire = "Fire", afire = "FireAim", reload = "Reload", empty = "EmptyReload", draw = "Draw" },
+            lens = { idle = 4.93, fire = 0.53, afire = 0.6, reload = 2.5, empty = 3.27, draw = 0.93 },
+            eye = 1.6, drop = 0.0, aimPos = { X = -3.0, Y = -4.45, Z = 0.8 }, aimRot = { Pitch = -0.2, Yaw = 1.4, Roll = 0.71 },
+            sfx = { fire = { "AKM_Shoot1", "AKM_Shoot2" }, tail = { "AKM_Tail1", "AKM_Tail2" }, reload = "AKM_Reload", empty = "AKM_EmptyReload" },
+            rear = { X = 0.0039, Y = 0.1807, Z = -0.0732 }, muzzle = { X = -0.0002, Y = 0.6015, Z = -0.0182 },
+            fwdL = { X = 0.0, Y = 1.0, Z = 0.0 }, upL = { X = 0.0, Y = 0.0, Z = -1.0 },
+            kick = { cam = 1.1, back = 1.6, pitch = 3.0 },
+        },
+    }
+    local USE = { bp_skel_glock = "M1911", bp_skel_92fs = "M1911", bp_skel_ak = "AKM" }
+    local ONESHOT = { fire = true, afire = true, reload = true, empty = true, draw = true }
     local API = {}
-    local AIM = { dist = 21.0, drop = -0.15 }
-    local SIGHT = { { X = -0.0028, Y = 0.1642, Z = -0.0574 }, { X = -0.0024, Y = 0.2095, Z = 0.0958 } }
 
     local function rd(o, n)
         local ok, v = pcall(function() return o[n] end)
@@ -830,13 +859,6 @@ local RIG = (function()
         if g and valid(g) then pcall(function() g.CanBeFired = on end) end
     end
 
-    local function qrot(q, v)
-        local tx = 2 * (q.Y * v.Z - q.Z * v.Y)
-        local ty = 2 * (q.Z * v.X - q.X * v.Z)
-        local tz = 2 * (q.X * v.Y - q.Y * v.X)
-        return { X = v.X + q.W * tx + (q.Y * tz - q.Z * ty), Y = v.Y + q.W * ty + (q.Z * tx - q.X * tz), Z = v.Z + q.W * tz + (q.X * ty - q.Y * tx) }
-    end
-
     local function rotv(r, v)
         local pp, yy, rr = math.rad(r.Pitch), math.rad(r.Yaw), math.rad(r.Roll)
         local SP, CP, SY, CY, SR, CR = math.sin(pp), math.cos(pp), math.sin(yy), math.cos(yy), math.sin(rr), math.cos(rr)
@@ -846,48 +868,49 @@ local RIG = (function()
         return { X = v.X * ax[1] + v.Y * ay[1] + v.Z * az[1], Y = v.X * ax[2] + v.Y * ay[2] + v.Z * az[2], Z = v.X * ax[3] + v.Y * ay[3] + v.Z * az[3] }
     end
 
-    local function sightsAt(t, flip)
-        local out = {}
-        for i, sp in ipairs(SIGHT) do
-            local r = qrot(t.Rotation, { X = sp.X, Y = sp.Y * flip, Z = sp.Z })
-            out[i] = { X = t.Translation.X + r.X, Y = t.Translation.Y + r.Y, Z = t.Translation.Z + r.Z }
-        end
-        return out[1], out[2]
+    local function dot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+
+    local function cross(a, b) return { X = a.Y * b.Z - a.Z * b.Y, Y = a.Z * b.X - a.X * b.Z, Z = a.X * b.Y - a.Y * b.X } end
+
+    local function norm(a)
+        local l = math.sqrt(dot(a, a))
+        if l < 1e-9 then return { X = 1.0, Y = 0.0, Z = 0.0 } end
+        return { X = a.X / l, Y = a.Y / l, Z = a.Z / l }
     end
 
-    local function sights()
-        local sc = valid(R.vis) and R.vis or R.comp
-        local ok, t = pcall(function() return sc:GetSocketTransform(FName("PBody"), 2) end)
-        if not ok or not t or not t.Translation or not t.Rotation then return nil end
-        if not R.flip then
-            local a1 = sightsAt(t, 1)
-            local a2 = sightsAt(t, -1)
-            R.flip = (a1.Z >= a2.Z) and 1 or -1
-            local r, f = sightsAt(t, R.flip)
-            log(string.format("rig sights flip %d rear %.1f %.1f %.1f front %.1f %.1f %.1f", R.flip, r.X * SC, r.Y * SC, r.Z * SC, f.X * SC, f.Y * SC, f.Z * SC))
-        end
-        return sightsAt(t, R.flip)
+    local function qrot(q, v)
+        local tx = 2 * (q.Y * v.Z - q.Z * v.Y)
+        local ty = 2 * (q.Z * v.X - q.X * v.Z)
+        local tz = 2 * (q.X * v.Y - q.Y * v.X)
+        return { X = v.X + q.W * tx + (q.Y * tz - q.Z * ty), Y = v.Y + q.W * ty + (q.Z * tx - q.X * tz), Z = v.Z + q.W * tz + (q.X * ty - q.Y * tx) }
     end
 
-    local function aimPose(rear, front)
-        local d = { X = (front.X - rear.X) * SC, Y = (front.Y - rear.Y) * SC, Z = (front.Z - rear.Z) * SC }
-        local yaw, roll = ROT.Yaw, ROT.Roll
-        local function pitchAt(y, r)
-            local c = rotv({ Pitch = 0.0, Yaw = y, Roll = r }, d)
-            return math.deg(math.atan(c.Z, math.sqrt(c.X * c.X + c.Y * c.Y)))
-        end
-        for _ = 1, 5 do
-            local b = rotv({ Pitch = 0.0, Yaw = yaw, Roll = roll }, d)
-            yaw = yaw - math.deg(math.atan(b.Y, b.X))
-            local f0 = pitchAt(yaw, roll)
-            local sl = (pitchAt(yaw, roll + 0.5) - f0) / 0.5
-            if math.abs(sl) > 1e-4 then roll = roll - f0 / sl end
-        end
-        yaw = math.max(ROT.Yaw - 25.0, math.min(ROT.Yaw + 25.0, yaw))
-        roll = math.max(-25.0, math.min(25.0, roll))
-        local rot = { Pitch = 0.0, Yaw = yaw, Roll = roll }
-        local rc = rotv(rot, { X = rear.X * SC, Y = rear.Y * SC, Z = rear.Z * SC })
-        return rot, { X = AIM.dist - rc.X, Y = -rc.Y, Z = AIM.drop - rc.Z }
+    local function toRot(x, y, z)
+        local pitch = math.deg(math.atan(x.Z, math.sqrt(x.X * x.X + x.Y * x.Y)))
+        local yaw = math.deg(math.atan(x.Y, x.X))
+        local sy = rotv({ Pitch = pitch, Yaw = yaw, Roll = 0.0 }, { X = 0.0, Y = 1.0, Z = 0.0 })
+        return { Pitch = pitch, Yaw = yaw, Roll = math.deg(math.atan(dot(z, sy), dot(y, sy))) }
+    end
+
+    local function compose(a, b)
+        local x = rotv(b, rotv(a, { X = 1.0, Y = 0.0, Z = 0.0 }))
+        local y = rotv(b, rotv(a, { X = 0.0, Y = 1.0, Z = 0.0 }))
+        local z = rotv(b, rotv(a, { X = 0.0, Y = 0.0, Z = 1.0 }))
+        local pitch = math.deg(math.atan(x.Z, math.sqrt(x.X * x.X + x.Y * x.Y)))
+        local yaw = math.deg(math.atan(x.Y, x.X))
+        local sy = rotv({ Pitch = pitch, Yaw = yaw, Roll = 0.0 }, { X = 0.0, Y = 1.0, Z = 0.0 })
+        return { Pitch = pitch, Yaw = yaw, Roll = math.deg(math.atan(dot(z, sy), dot(y, sy))) }
+    end
+
+    local function lerpAng(a, b, t)
+        local d = (b - a + 540.0) % 360.0 - 180.0
+        return a + d * t
+    end
+
+    local function sockC(c, b)
+        local ok, t = pcall(function() return c:GetSocketTransform(FName(b), 2) end)
+        if ok and t and t.Translation and t.Translation.X then return t end
+        return nil
     end
 
     local arh = nil
@@ -911,125 +934,295 @@ local RIG = (function()
         return nil
     end
 
+    local OURS = { SK_PistolArms = true, SK_Arms_AKM = true, SK_AKM = true, SK_Arms_M1911 = true, SK_M1911 = true }
+
     local function clearOld()
+        local keep = {}
+        for _, rg in pairs(R.rigs) do if valid(rg.holder) then keep[#keep + 1] = rg.holder end end
         for _, c in ipairs(FindAllOf("SkeletalMeshComponent") or {}) do
-            if valid(c) and not same(c, R.comp) then
+            if valid(c) then
                 local m = nil
                 pcall(function() m = c.SkeletalMesh end)
-                if valid(m) and m:GetFName():ToString() == "SK_PistolArms" then
+                if valid(m) and OURS[m:GetFName():ToString()] then
                     local o = nil
                     pcall(function() o = c:GetOwner() end)
-                    if valid(o) then pcall(function() o:K2_DestroyActor() end) end
+                    local mine = false
+                    for _, h in ipairs(keep) do if same(h, o) then mine = true end end
+                    if valid(o) and not mine then pcall(function() o:K2_DestroyActor() end) end
                 end
             end
         end
     end
 
-    local function build(p)
-        log("rig: loading mesh")
-        local mesh = load("/Game/FlatRig/SK_PistolArms.SK_PistolArms")
-        if not mesh then
-            R.failed = true
-            log("pistol rig not found, is BTVR-FlatRig_P.pak in the Paks folder?")
-            return false
-        end
-        log("rig: mesh loaded, clearing old")
-        clearOld()
-        log("rig: loading anims")
-        for k, n in pairs(ANIMS) do
-            R.anims[k] = load("/Game/FlatRig/" .. n .. "." .. n)
-            if R.anims[k] then
-                local ok, l = pcall(function() return R.anims[k]:GetPlayLength() end)
-                R.lens[k] = (ok and type(l) == "number" and l > 0) and l or 0.5
+    local function skin(rg, c, set)
+        local master = rg.master
+        if not valid(master) then
+            master = load("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial")
+            if not master then
+                load("/Game/AbandonedRoom/Materials/M_Bed.M_Bed")
+                master = StaticFindObject("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial")
             end
+            if not valid(master) then
+                if not R.noMat then R.noMat = true log("gun material missing") end
+                return
+            end
+            rg.master = master
         end
-        log("rig: spawning")
+        local mid = rg.mids[set]
+        if not valid(mid) then
+            local ok, m = pcall(function() return c:CreateDynamicMaterialInstance(0, master, FName("None")) end)
+            if not ok or not valid(m) then return end
+            mid = m
+            local n = 0
+            for _, pr in ipairs({ { "Albedo", "C" }, { "Normal", "N" }, { "RMA", "ORM" } }) do
+                local tn = "T_" .. set .. "_" .. pr[2]
+                local t = load("/Game/FlatGuns/Tex/" .. tn .. "." .. tn)
+                if valid(t) then
+                    pcall(function() mid:SetTextureParameterValue(FName(pr[1]), t) end)
+                    n = n + 1
+                end
+            end
+            rg.mids[set] = mid
+            log("gun rig " .. rg.name .. " skinned " .. set .. " with " .. n .. " textures")
+        else
+            pcall(function() c:SetMaterial(0, mid) end)
+        end
+    end
+
+    local function sound(n)
+        local s = load("/Game/FlatGuns/Sfx/S_" .. n .. ".S_" .. n)
+        if valid(s) then return s end
+        R.sndMiss = R.sndMiss or {}
+        if not R.sndMiss[n] then R.sndMiss[n] = true log("gun sound missing " .. n) end
+        return nil
+    end
+
+    local function attn()
+        if R.att == false then return nil end
+        if not valid(R.att) then
+            local a = load("/Game/Audio/attenuations/ATT_gunshot.ATT_gunshot")
+            R.att = valid(a) and a or false
+            if not R.att then log("gun sounds have no 3d falloff, playing them flat") end
+        end
+        return R.att or nil
+    end
+
+    local function flat(p, s, vol, pitch)
+        local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        local ok, e = pcall(function() gs:PlaySound2D(p, s, vol, pitch, 0.0, nil, nil, false) end)
+        if not ok and not R.sndErr then R.sndErr = true log("gun sound failed: " .. tostring(e)) end
+        return ok
+    end
+
+    local function emit(p, s, at, vol, pitch)
+        if not s or vol <= 0.005 then return end
+        pitch = pitch or (0.975 + math.random() * 0.05)
+        local a = at and attn()
+        if a and not R.no3d then
+            local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+            local ok, c = pcall(function() return gs:SpawnSoundAtLocation(p, s, at, { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 }, vol, pitch, 0.0, a, nil, true) end)
+            if ok and c and valid(c) then
+                if not R.sndOk then R.sndOk = true log("gun sounds playing in 3d") end
+                return
+            end
+            R.miss3d = (R.miss3d or 0) + 1
+            if R.miss3d > 3 then R.no3d = true log("3d gun sounds failed, playing them flat: " .. tostring(c)) end
+        end
+        flat(p, s, vol, pitch)
+    end
+
+    local function gunAt(fr)
+        if R.muzW and R.muzAt and R.clock - R.muzAt < 0.2 then return R.muzW end
+        return { X = fr.C.X + fr.F.X * 35 - fr.U.X * 12, Y = fr.C.Y + fr.F.Y * 35 - fr.U.Y * 12, Z = fr.C.Z + fr.F.Z * 35 - fr.U.Z * 12 }
+    end
+
+    local function snd(p, n, vol)
+        if type(n) == "table" then n = n[math.random(1, #n)] end
+        if not n then return end
+        local fr = R.fr
+        emit(p, sound(n), fr and gunAt(fr), vol or 1.0)
+    end
+
+    local function shot(p, S)
+        local fr = R.fr
+        local n = S.sfx.fire[math.random(1, #S.sfx.fire)]
+        emit(p, sound(n), fr and gunAt(fr), 1.0)
+        if S.sfx.tail then
+            local ts = sound(S.sfx.tail[math.random(1, #S.sfx.tail)])
+            if ts then flat(p, ts, 0.6, 1.0) end
+        end
+    end
+
+    local function addComp(a, mesh, an, skc)
+        local c = a:AddComponentByClass(skc, false, IDT, false)
+        pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
+        pcall(function() c.bEnableUpdateRateOptimizations = false end)
+        pcall(function() c.AnimationMode = 1 end)
+        local okData = pcall(function() c.AnimationData = { AnimToPlay = an, bSavedLooping = true, bSavedPlaying = true, SavedPosition = 0.0, SavedPlayRate = 1.0 } end)
+        c:SetSkeletalMesh(mesh, true)
+        if not okData then pcall(function() c:PlayAnimation(an, true) end) end
+        pcall(function() c:SetCastShadow(false) end)
+        pcall(function() c:SetCollisionEnabled(0) end)
+        pcall(function() c:SetBoundsScale(25.0) end)
+        pcall(function() c:SetVisibility(false, false) end)
+        return c
+    end
+
+    local function build(p, name)
+        local S = SETS[name]
+        local function asset(tag, n) return load("/Game/FlatGuns/" .. tag .. "/" .. n .. "." .. n) end
+        local am = asset(S.arms, "SK_" .. S.arms)
+        local gm = asset(S.gun, "SK_" .. S.gun)
+        if not am or not gm then
+            R.failed[name] = true
+            log("gun rig " .. name .. " not found, is BTVR-FlatRig_P.pak in the Paks folder?")
+            return nil
+        end
+        clearOld()
         local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
         local a = gs:BeginDeferredActorSpawnFromClass(p, StaticFindObject("/Script/Engine.Actor"), IDT, 1, nil)
         a = gs:FinishSpawningActor(a, IDT)
         local root = a:AddComponentByClass(StaticFindObject("/Script/Engine.SceneComponent"), false, IDT, false)
         a:K2_AttachToComponent(p.VRReplicatedCamera, FName("None"), 0, 0, 0, false)
-        pcall(function() root:SetRelativeScale3D({ X = SC, Y = SC, Z = SC }) end)
-        local base = load("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial")
-        if not base then
-            load("/Game/AbandonedRoom/Materials/M_Bed.M_Bed")
-            base = StaticFindObject("/Game/AbandonedRoom/Materials/Master_Material/M_MasterMaterial.M_MasterMaterial")
-        end
+        pcall(function() a:SetActorHiddenInGame(true) end)
         local skc = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
-        local mids = nil
-        R.comps, R.vis = {}, nil
-        for k, an in pairs(R.anims) do
-            local c = a:AddComponentByClass(skc, false, IDT, false)
-            pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
-            pcall(function() c.bEnableUpdateRateOptimizations = false end)
-            pcall(function() c.AnimationMode = 1 end)
-            local okData = pcall(function() c.AnimationData = { AnimToPlay = an, bSavedLooping = true, bSavedPlaying = true, SavedPosition = 0.0, SavedPlayRate = 1.0 } end)
-            c:SetSkeletalMesh(mesh, true)
-            if not okData then pcall(function() c:PlayAnimation(an, true) end) end
-            pcall(function() c:SetCastShadow(false) end)
-            pcall(function() c:SetCollisionEnabled(0) end)
-            pcall(function() c:SetBoundsScale(4.0) end)
-            pcall(function() c:SetVisibility(false, false) end)
-            if valid(base) then
-                if not mids then
-                    mids = {}
-                    for i, set in ipairs({ { "T_Arms_C", "T_Arms_N", "T_Arms_ORM" }, { "T_Pistol_C", "T_Pistol_N", "T_Pistol_ORM" } }) do
-                        local ok, mid = pcall(function() return c:CreateDynamicMaterialInstance(i - 1, base, FName("None")) end)
-                        if ok and valid(mid) then
-                            mids[i] = mid
-                            for j, prm in ipairs({ "Albedo", "Normal", "RMA" }) do
-                                local t = load("/Game/FlatRig/Tex/" .. set[j] .. "." .. set[j])
-                                if t then pcall(function() mid:SetTextureParameterValue(FName(prm), t) end) end
-                            end
-                        end
-                    end
-                else
-                    for i, mid in pairs(mids) do pcall(function() c:SetMaterial(i - 1, mid) end) end
-                end
+        local rg = { name = name, S = S, holder = a, root = root, comps = {}, vis = nil, state = nil, sy = 1.0, mids = {}, k = 0.0 }
+        aimIgnore[#aimIgnore + 1] = a
+        for k, clip in pairs(S.clips) do
+            local aa = asset(S.arms, "A_" .. S.arms .. "_" .. clip)
+            local ga = asset(S.gun, "A_" .. S.gun .. "_" .. clip)
+            if aa and ga then
+                local ca = addComp(a, am, aa, skc)
+                local cg = addComp(a, gm, ga, skc)
+                skin(rg, ca, "Arms")
+                skin(rg, cg, S.tex)
+                rg.comps[k] = { ca, cg }
+            else
+                log("gun rig " .. name .. " missing clip " .. clip)
             end
-            R.comps[k] = c
         end
-        if not valid(base) then log("rig material missing, arms will be gray") end
-        local c = R.comps.idle
-        if not valid(c) then
-            R.failed = true
-            log("pistol rig has no idle animation")
-            return false
+        if not rg.comps.idle then
+            R.failed[name] = true
+            log("gun rig " .. name .. " has no idle clip")
+            pcall(function() a:K2_DestroyActor() end)
+            return nil
         end
-        R.comp, R.holder, R.state, R.off = c, a, nil, nil
-        log("pistol rig built")
+        pcall(function() root:SetRelativeScale3D({ X = SC, Y = SC, Z = SC }) end)
+        if not R.clip then
+            R.clip = true
+            pcall(function() StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):ExecuteConsoleCommand(p, "r.SetNearClipPlane 2", nil) end)
+        end
+        log("gun rig built " .. name)
+        return rg
+    end
+
+    local function play(rg, k)
+        local pair = rg.comps[k]
+        if not pair then return end
+        if rg.vis ~= pair then
+            for _, c in ipairs(pair) do pcall(function() c:SetVisibility(true, false) end) end
+            if rg.vis then for _, c in ipairs(rg.vis) do pcall(function() c:SetVisibility(false, false) end) end end
+            rg.vis = pair
+        end
+        if ONESHOT[k] then for _, c in ipairs(pair) do pcall(function() c:SetPosition(0.0, false) end) end end
+        rg.state = k
+    end
+
+    local function calibrate(rg)
+        local arms = rg.comps.idle[1]
+        local ur, ul = sockC(arms, "UpperArm.R"), sockC(arms, "UpperArm.L")
+        if not ur or not ul then return false end
+        local right = { X = ur.Translation.X - ul.Translation.X, Y = ur.Translation.Y - ul.Translation.Y, Z = 0.0 }
+        local rr = rotv({ Pitch = 0.0, Yaw = -90.0, Roll = 0.0 }, right)
+        rg.sy = rr.Y < 0 and -1.0 or 1.0
+        pcall(function() rg.root:SetRelativeScale3D({ X = SC, Y = SC * rg.sy, Z = SC }) end)
+        rg.rot = { Pitch = 0.0, Yaw = -90.0, Roll = 0.0 }
+        rg.off = { X = 0.0, Y = 0.0, Z = -rg.S.eye * SC }
+        rg.off.X = 15.0
+        log(string.format("gun rig %s ready, mirror %s", rg.name, rg.sy < 0 and "yes" or "no"))
         return true
     end
 
-    local ONESHOT = { fire = true, fire2 = true, fire3 = true, reload = true }
-
-    local function play(k)
-        local c = R.comps and R.comps[k]
-        if not valid(c) then return end
-        if R.vis ~= c then
-            pcall(function() c:SetVisibility(true, false) end)
-            if valid(R.vis) then pcall(function() R.vis:SetVisibility(false, false) end) end
-            R.vis = c
-        end
-        if ONESHOT[k] then pcall(function() c:SetPosition(0.0, false) end) end
-        R.state = k
+    local function wl(t, v, dir)
+        local r = qrot(t.Rotation, { X = v.X, Y = -v.Y, Z = v.Z })
+        if dir then return r end
+        return { X = t.Translation.X + r.X, Y = t.Translation.Y + r.Y, Z = t.Translation.Z + r.Z }
     end
 
-    local function calibrate()
-        local ok, t = pcall(function() return R.comp:GetSocketTransform(FName("Head_Cam"), 2) end)
-        local h = ok and t and t.Translation
-        if h and h.X then
-            R.off = { X = -h.Y * SC, Y = h.X * SC, Z = -h.Z * SC }
-            log(string.format("rig camera bone %.1f %.1f %.1f", h.X * SC, h.Y * SC, h.Z * SC))
-        else
-            R.off = { X = -2.0, Y = 0.0, Z = -6.0 }
-            log("rig has no Head_Cam bone, using a guess")
+    local function camV(rg, v) return rotv(rg.rot, { X = v.X * SC, Y = v.Y * SC * rg.sy, Z = v.Z * SC }) end
+
+    local function aimSolve(rg)
+        local t = sockC(rg.comps.idle[2], "Weapon")
+        if not t or not t.Rotation then return nil end
+        local S = rg.S
+        local rs = wl(t, S.rear, false)
+        if not rg.adsD then
+            rg.adsD = rg.off.X + camV(rg, rs).X + S.aimPos.X
+            log(string.format("gun rig %s sights at %.1f cm when aiming", rg.name, rg.adsD))
+        end
+        local a = norm(camV(rg, wl(t, S.fwdL, true)))
+        local b = camV(rg, wl(t, S.upL, true))
+        local d = dot(b, a)
+        b = norm({ X = b.X - a.X * d, Y = b.Y - a.Y * d, Z = b.Z - a.Z * d })
+        local c = cross(b, a)
+        local function corr(v) return { X = dot(a, v), Y = dot(c, v), Z = dot(b, v) } end
+        local rot = toRot(corr(rotv(rg.rot, { X = 1.0, Y = 0.0, Z = 0.0 })), corr(rotv(rg.rot, { X = 0.0, Y = 1.0, Z = 0.0 })), corr(rotv(rg.rot, { X = 0.0, Y = 0.0, Z = 1.0 })))
+        local r = rotv(rot, { X = rs.X * SC, Y = rs.Y * SC * rg.sy, Z = rs.Z * SC })
+        return rot, { X = rg.adsD - r.X, Y = -r.Y, Z = S.drop - r.Z }
+    end
+
+    local muzzleSock = {}
+    local function muzzleSync(rg, fr)
+        if not aim or not same(aim.actor, current) or not valid(aim.mesh) then return end
+        local k = key(current)
+        if muzzleSock[k] == nil then muzzleSock[k] = findSocket(aim.mesh, { "Muzzle" }) or false end
+        if not muzzleSock[k] then return end
+        local gc = (rg.vis or rg.comps.idle)[2]
+        local t = sockC(gc, "Weapon")
+        if not t or not t.Rotation then return end
+        local lp = wl(t, rg.S.muzzle, false)
+        local okw, wt = pcall(function() return gc:K2_GetComponentToWorld() end)
+        if not okw or not wt or not wt.Translation then return end
+        local sc = wt.Scale3D or { X = 1.0, Y = 1.0, Z = 1.0 }
+        local r = qrot(wt.Rotation, { X = lp.X * sc.X, Y = lp.Y * sc.Y, Z = lp.Z * sc.Z })
+        local want = { X = wt.Translation.X + r.X, Y = wt.Translation.Y + r.Y, Z = wt.Translation.Z + r.Z }
+        R.muzW, R.muzAt = want, R.clock
+        local fl = get(current, "FireLoc")
+        local okg, have = false, nil
+        if fl then okg, have = pcall(function() return fl:K2_GetComponentLocation() end) end
+        if not okg or not have or not have.X then okg, have = pcall(function() return aim.mesh:GetSocketLocation(FName(muzzleSock[k])) end) end
+        if not okg or not have or not have.X then return end
+        local l = toLocal(fr, { X = want.X - have.X, Y = want.Y - have.Y, Z = want.Z - have.Z })
+        local o = R.muzO or { X = 0.0, Y = 0.0, Z = 0.0 }
+        o = { X = o.X + l.X * 0.5, Y = o.Y + l.Y * 0.5, Z = o.Z + l.Z * 0.5 }
+        local m = math.sqrt(dot(o, o))
+        if m > 80 then o = { X = o.X * 80 / m, Y = o.Y * 80 / m, Z = o.Z * 80 / m } end
+        R.muzO = o
+        targetR = { loc = { X = targetR.loc.X + o.X, Y = targetR.loc.Y + o.Y, Z = targetR.loc.Z + o.Z }, rot = targetR.rot }
+    end
+
+    local LOAD = { "ActorrefSidearm", "ActorrefLongA", "ActorrefLongB", "KnifeRef" }
+    local function holsters(p, on)
+        if R.holsterAt and R.clock < R.holsterAt and on == R.holsterOn then return end
+        R.holsterAt, R.holsterOn = R.clock + 0.5, on
+        R.hid = R.hid or {}
+        for _, n in ipairs(LOAD) do
+            local a = get(p, n)
+            if a then
+                local k = key(a)
+                local drawn = same(a, current)
+                if on and not drawn then
+                    if not R.hid[k] then pcall(function() a:SetActorHiddenInGame(true) end) R.hid[k] = true end
+                elseif R.hid[k] and not (drawn and USE[k]) then
+                    pcall(function() a:SetActorHiddenInGame(false) end)
+                    R.hid[k] = nil
+                end
+            end
         end
     end
 
-    local function show(on)
-        if not valid(R.holder) then return end
-        pcall(function() R.holder:SetActorHiddenInGame(not on) end)
+    local function show(rg, on)
+        if rg and valid(rg.holder) then pcall(function() rg.holder:SetActorHiddenInGame(not on) end) end
     end
 
     local function keepTicking(a)
@@ -1042,11 +1235,17 @@ local RIG = (function()
 
     local function hideGun(g)
         local prev = R.gun
-        if R.gun and not same(R.gun, g) and valid(R.gun) then pcall(function() R.gun:SetActorHiddenInGame(false) end) end
+        if R.gun and not same(R.gun, g) and valid(R.gun) then
+            pcall(function() R.gun:SetActorHiddenInGame(false) end)
+            pcall(function() R.gun.LOcalGunfireVolume = 1.0 end)
+            pcall(function() R.gun.LocalFXVolume = 1.0 end)
+        end
         R.gun = g
         if g and valid(g) then
             pcall(keepTicking, g)
             pcall(function() g:SetActorHiddenInGame(true) end)
+            pcall(function() g.LOcalGunfireVolume = 0.0 end)
+            pcall(function() g.LocalFXVolume = 0.0 end)
         end
         for _, m in ipairs(FindAllOf("BP_SkeletalMag_C") or {}) do
             if valid(m) then
@@ -1066,32 +1265,92 @@ local RIG = (function()
         return ok and v == true
     end
 
+    local function leave()
+        R.muzO, R.aim = nil, nil
+        if R.reloadAt and R.gun then R.mag[key(R.gun)] = nil end
+        letFire(R.gun, true)
+        R.reloadAt, R.blocked = nil, nil
+        if R.gun then hideGun(nil) end
+        show(R.cur, false)
+        if R.cur then R.cur.state = nil end
+        R.cur = nil
+    end
+
+    local function recoil(pc, dt)
+        if not valid(pc) then return end
+        if R.clock > (R.recAt or 0) then
+            local d = math.exp(-dt * 6.5)
+            R.camGoal = (R.camGoal or 0.0) * d
+            R.yawGoal = (R.yawGoal or 0.0) * d
+        end
+        local a = math.min(1.0, dt * 38.0)
+        local cp, cy = R.camCur or 0.0, R.yawCur or 0.0
+        local np = cp + ((R.camGoal or 0.0) - cp) * a
+        local ny = cy + ((R.yawGoal or 0.0) - cy) * a
+        R.camCur, R.yawCur = np, ny
+        local dp, dy = np - cp, ny - cy
+        if math.abs(dp) < 1e-5 and math.abs(dy) < 1e-5 then return end
+        local ps, ys = 2.5, 2.5
+        pcall(function() local v = pc.InputPitchScale if type(v) == "number" and math.abs(v) > 0.01 then ps = math.abs(v) end end)
+        pcall(function() local v = pc.InputYawScale if type(v) == "number" and math.abs(v) > 0.01 then ys = math.abs(v) end end)
+        pcall(function() pc:AddPitchInput(-dp / ps) end)
+        pcall(function() pc:AddYawInput(dy / ys) end)
+    end
+
     local function step(p, pc, fr, dt, spd)
         R.clock = R.clock + dt
-        local isPistol = valid(current) and mode == "pistol" and SET.arms ~= "classic"
-        if not isPistol then
-            if R.reloadAt and R.gun then R.mag[key(R.gun)] = nil end
-            letFire(R.gun, true)
-            R.reloadAt, R.blocked = nil, nil
-            if R.gun then hideGun(nil) end
-            if valid(R.holder) then show(false) end
-            R.state = nil
+        R.fr = fr
+        local pa = nil
+        pcall(function() pa = p:GetAddress() end)
+        if pa and R.pawnAt ~= pa then
+            R.pawnAt = pa
+            R.rigs, R.cur, R.gun, R.reloadAt, R.blocked, R.muzO, R.hid = {}, nil, nil, nil, nil, nil, {}
+            R.att, R.muzW = nil, nil
+            R.camGoal, R.camCur, R.yawGoal, R.yawCur = 0.0, 0.0, 0.0, 0.0
+            aimIgnore = {}
+        end
+        recoil(pc, dt)
+        pcall(holsters, p, SET.arms ~= "classic")
+        local name = SET.arms ~= "classic" and valid(current) and USE[key(current)] or nil
+        if not name or R.failed[name] then
+            if R.cur or R.gun then leave() end
             return
         end
-        if R.failed then return end
-        if not valid(R.holder) or not valid(R.comp) then
-            if not build(p) then return end
+        local rg = R.rigs[name]
+        if not rg or not valid(rg.holder) then
+            rg = build(p, name)
+            if not rg then return end
+            R.rigs[name] = rg
+        end
+        if R.cur ~= rg then
+            show(R.cur, false)
+            if R.cur then R.cur.state = nil end
+            R.cur = rg
         end
         if not same(R.gun, current) then
             if R.reloadAt and R.gun then R.mag[key(R.gun)] = nil end
             letFire(R.gun, true)
             hideGun(current)
             R.owned[key(current)] = true
-            R.state, R.reloadAt, R.aim, R.blocked = nil, nil, nil, nil
+            rg.state, R.reloadAt, R.blocked, R.muzO = nil, nil, nil, nil
         end
-        show(true)
-        if not R.state then play("idle", true) return end
-        if not R.off then calibrate() end
+        if not rg.state then
+            snd(p, "Draw", 0.6)
+            play(rg, rg.comps.draw and "draw" or "idle")
+            R.busyUntil = R.clock + (rg.comps.draw and rg.S.lens.draw or 0.0)
+            rg.calAt = rg.calAt or (R.clock + 0.15)
+            return
+        end
+        if not rg.rot then
+            if R.clock < (rg.calAt or 0) then return end
+            if not calibrate(rg) then
+                rg.calTries = (rg.calTries or 0) + 1
+                if rg.calTries > 30 then R.failed[name] = true log("gun rig " .. name .. " couldn't find its bones") leave() end
+                return
+            end
+        end
+        show(rg, true)
+        local S = rg.S
         local busy = R.clock < R.busyUntil
         local g = current
         local k = key(g)
@@ -1102,9 +1361,15 @@ local RIG = (function()
             if API.refill then pcall(API.refill, g) end
             if not R.reloadAt then
                 R.mag[k] = math.max(0, R.mag[k] - (full - ammo))
-                local f = FIRES[math.random(1, #FIRES)]
-                play(f, false)
-                R.busyUntil = R.clock + (R.lens[f] or 0.25)
+                local f = (ads.amt > 0.5 and rg.comps.afire) and "afire" or "fire"
+                play(rg, f)
+                R.kick = math.min(3.0, (R.kick or 0.0) + 1.0)
+                local up = S.kick.cam * (1.0 - 0.4 * ads.amt)
+                R.camGoal = math.min(S.kick.cam * 4.0, (R.camGoal or 0.0) + up)
+                R.yawGoal = (R.yawGoal or 0.0) + (math.random() - 0.5) * up * 0.5
+                R.recAt = R.clock + 0.07
+                shot(p, S)
+                R.busyUntil = R.clock + (S.lens[f] or 0.3)
             end
         end
         if R.reloadAt and R.clock >= R.reloadAt then
@@ -1113,8 +1378,10 @@ local RIG = (function()
         end
         local function reload()
             if R.reloadAt or R.mag[k] >= full then return end
-            play("reload", false)
-            local len = R.lens.reload or 1.6
+            local c = (R.mag[k] <= 0 and rg.comps.empty) and "empty" or "reload"
+            play(rg, c)
+            snd(p, S.sfx[c], 1.0)
+            local len = S.lens[c] or 2.0
             R.busyUntil = R.clock + len
             R.reloadAt = R.clock + len * 0.85
         end
@@ -1122,6 +1389,7 @@ local RIG = (function()
             if justPressed(pc, "R") and not keyDown(pc, "LeftControl") then
                 reload()
             elseif justPressed(pc, "LeftMouseButton") and R.mag[k] <= 0 then
+                if not R.reloadAt then snd(p, "DryFire", 0.8) end
                 reload()
             end
         end
@@ -1146,30 +1414,59 @@ local RIG = (function()
             end
         end
         busy = R.clock < R.busyUntil
-        if not busy then
-            local want = spd > 40 and "walk" or "idle"
-            if R.state ~= want then play(want, true) end
-        end
-        local o = R.off or { X = 0.0, Y = 0.0, Z = 0.0 }
+        if not busy and rg.state ~= "idle" then play(rg, "idle") end
+        local moving = math.min(1.0, math.max(0.0, (spd - 30.0) / 250.0))
+        R.bobAmp = R.bobAmp + (moving - R.bobAmp) * math.min(1.0, dt * 6.0)
+        R.bob = R.bob + dt * (6.0 + 5.0 * R.bobAmp)
+        local o = rg.off
         local loc = { X = o.X, Y = o.Y, Z = o.Z }
-        local rot = { Pitch = ROT.Pitch, Yaw = ROT.Yaw, Roll = ROT.Roll }
+        local rot = { Pitch = rg.rot.Pitch, Yaw = rg.rot.Yaw, Roll = rg.rot.Roll }
+        if ads.amt > 0.05 and not R.adsOn then
+            R.adsOn = true
+            snd(p, "Aim", 0.5)
+        elseif ads.amt < 0.01 then
+            R.adsOn = false
+        end
         if ads.amt > 0 then
             if not R.aim or not busy then
-                local rear, front = sights()
-                if rear then
-                    local ar, al = aimPose(rear, front)
-                    R.aim = { rot = ar, loc = al }
-                end
+                local ar, al = aimSolve(rg)
+                if ar then R.aim = { rot = ar, loc = al } end
             end
             if R.aim then
                 local t = ads.amt
                 loc = { X = lerp(o.X, R.aim.loc.X, t), Y = lerp(o.Y, R.aim.loc.Y, t), Z = lerp(o.Z, R.aim.loc.Z, t) }
-                rot = { Pitch = 0.0, Yaw = lerp(ROT.Yaw, R.aim.rot.Yaw, t), Roll = lerp(ROT.Roll, R.aim.rot.Roll, t) }
+                rot = { Pitch = lerpAng(rot.Pitch, R.aim.rot.Pitch, t), Yaw = lerpAng(rot.Yaw, R.aim.rot.Yaw, t), Roll = lerpAng(rot.Roll, R.aim.rot.Roll, t) }
             end
         else
             R.aim = nil
         end
-        pcall(function() R.holder.RootComponent:K2_SetRelativeLocationAndRotation(loc, rot, false, {}, true) end)
+        R.kick = (R.kick or 0.0) * math.exp(-dt * 11.0)
+        if R.kick > 0.001 then
+            local kk = R.kick * (1.0 - 0.5 * ads.amt)
+            loc.X = loc.X - S.kick.back * kk
+            rot = compose(rot, { Pitch = S.kick.pitch * kk, Yaw = 0.0, Roll = 0.0 })
+        end
+        loc.X = loc.X + (SET.gunz or 0)
+        local w = 90.0
+        pcall(function() local f = p.VRReplicatedCamera.FieldOfView if type(f) == "number" and f > 10 then w = f end end)
+        local v = 90.0
+        local kf = math.tan(math.rad(w * 0.5)) / math.tan(math.rad(v * 0.5))
+        if math.abs(kf - rg.k) > 0.002 then
+            rg.k = kf
+            pcall(function() rg.root:SetRelativeScale3D({ X = SC * kf, Y = SC * rg.sy, Z = SC * kf }) end)
+        end
+        local damp = 1.0 - 0.8 * ads.amt
+        loc.Y = loc.Y + math.sin(R.bob) * 0.5 * R.bobAmp * damp
+        loc.Z = loc.Z + (math.abs(math.sin(R.bob)) - 0.5) * 0.6 * R.bobAmp * damp
+        loc.Y = loc.Y * rg.k
+        loc.Z = loc.Z * rg.k
+        pcall(function() rg.root:K2_SetRelativeLocationAndRotation(loc, rot, false, {}, true) end)
+        pcall(muzzleSync, rg, fr)
+    end
+
+    API.muzzle = function()
+        if R.cur and R.cur.rot and R.muzW and R.muzAt and R.clock - R.muzAt < 0.2 and same(R.gun, current) then return R.muzW end
+        return nil
     end
 
     API.owns = function(g)
@@ -1178,13 +1475,94 @@ local RIG = (function()
 
     API.step = function(p, pc, fr, dt, spd)
         local ok, e = pcall(step, p, pc, fr, dt, spd)
-        if not ok and not R.err then R.err = true log("pistol rig failed: " .. tostring(e)) end
+        if not ok and not R.err then R.err = true log("gun rig failed: " .. tostring(e)) end
     end
 
     return API
 end)()
 
+local fireCtx = nil
+local fireHook = { on = false, nextTry = 0.0, saved = nil, logged = false, err = false, spread = {} }
+
+local function aimShot(gun)
+    fireHook.saved = nil
+    local p = fireCtx
+    if not valid(p) or not valid(gun) then return end
+    local mesh = get(gun, "SkeletalMeshComponent")
+    if not mesh then return end
+    local okn, n = pcall(function() return gun.MuzzleSocket end)
+    if not okn or not n then return end
+    if not valid(kml) then kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+    if not valid(ksl) then ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end
+    local cam = p.VRReplicatedCamera
+    local c = cam:K2_GetComponentLocation()
+    local f = cam:GetForwardVector()
+    local u = cam:GetUpVector()
+    local e = { X = c.X + f.X * 50000, Y = c.Y + f.Y * 50000, Z = c.Z + f.Z * 50000 }
+    local target = e
+    local ign = { gun }
+    for _, hn in ipairs({ "GraspingHandRight", "GraspingHandLeft" }) do
+        local h = get(p, hn)
+        if h then ign[#ign + 1] = h end
+    end
+    for _, a in ipairs(aimIgnore) do if valid(a) then ign[#ign + 1] = a end end
+    local hit = {}
+    local col = { R = 0, G = 0, B = 0, A = 0 }
+    local okt, wasHit = pcall(function() return ksl:LineTraceSingle(p, c, e, 0, false, ign, 0, hit, true, col, col, 0.0) end)
+    if okt and wasHit then
+        local l = hit.ImpactPoint or hit.Location
+        if l and l.X then
+            local dx, dy, dz = l.X - c.X, l.Y - c.Y, l.Z - c.Z
+            if dx * dx + dy * dy + dz * dz > 6400 then target = { X = l.X, Y = l.Y, Z = l.Z } end
+        end
+    end
+    local S = mesh:GetSocketTransform(n, 0)
+    local C = mesh:K2_GetComponentToWorld()
+    if not S or not S.Translation or not C or not C.Translation then return end
+    local at = RIG.muzzle() or { X = S.Translation.X, Y = S.Translation.Y, Z = S.Translation.Z }
+    local d = { X = target.X - at.X, Y = target.Y - at.Y, Z = target.Z - at.Z }
+    if d.X * d.X + d.Y * d.Y + d.Z * d.Z < 1 then return end
+    local r = kml:MakeRotFromXZ(d, u)
+    local D = kml:MakeTransform(at, { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, S.Scale3D or { X = 1.0, Y = 1.0, Z = 1.0 })
+    local rel = kml:MakeRelativeTransform(S, C)
+    local nc = kml:ComposeTransforms(kml:InvertTransform(rel), D)
+    if not nc or not nc.Translation then return end
+    fireHook.saved = { mesh = mesh, t = C }
+    mesh:K2_SetWorldTransform(nc, false, {}, true)
+    local k = key(gun)
+    if fireHook.spread[k] == nil then
+        local okb, b = pcall(function() return gun.BaseSpread end)
+        fireHook.spread[k] = (okb and type(b) == "number") and b or false
+    end
+    local base = fireHook.spread[k]
+    if base then
+        local m = ads.amt > 0.5 and 0.0 or 0.5
+        pcall(function() gun.BaseSpread = base * m end)
+        if ads.amt > 0.5 then pcall(function() gun.CurrentSpread = 0.0 end) end
+    end
+    if not fireHook.logged then fireHook.logged = true log("shots now leave the muzzle toward the crosshair") end
+end
+
+local function hookFire()
+    if fireHook.on or os.clock() < fireHook.nextTry then return end
+    fireHook.nextTry = os.clock() + 3.0
+    local ok, err = pcall(function()
+        RegisterHook("/Game/VRExpansion/Guns/skeletalguns/SkeletalGun.SkeletalGun_C:FireFunction", function(self)
+            local okA, eA = pcall(function() aimShot(self:get()) end)
+            if not okA and not fireHook.err then fireHook.err = true log("shot aim failed: " .. tostring(eA)) end
+        end, function(self)
+            local sv = fireHook.saved
+            fireHook.saved = nil
+            if sv and valid(sv.mesh) then pcall(function() sv.mesh:K2_SetWorldTransform(sv.t, false, {}, true) end) end
+        end)
+    end)
+    fireHook.on = ok
+    if ok then log("fire hook on") elseif not fireHook.failLogged then fireHook.failLogged = true log("fire hook not ready: " .. tostring(err)) end
+end
+
 local function tick(p, dt)
+    fireCtx = p
+    if valid(current) then pcall(hookFire) end
     if dt <= 0 or dt > 0.25 then dt = 0.016 end
     local pc = p:GetController()
     local sprint, crouchHeld = false, false
@@ -1403,6 +1781,12 @@ local function spawnText(p, text, size, color, halign, valign)
     tr:SetHorizontalAlignment(halign)
     tr:SetVerticalAlignment(valign)
     tr:SetTextRenderColor(color)
+    local tm = StaticFindObject("/Engine/EngineMaterials/DefaultTextMaterialTranslucent.DefaultTextMaterialTranslucent")
+    if not valid(tm) then
+        pcall(function() LoadAsset("/Engine/EngineMaterials/DefaultTextMaterialTranslucent") end)
+        tm = StaticFindObject("/Engine/EngineMaterials/DefaultTextMaterialTranslucent.DefaultTextMaterialTranslucent")
+    end
+    if valid(tm) then pcall(function() tr:SetTextMaterial(tm) end) end
     pcall(function() tr:SetCastShadow(false) end)
     pcall(function() a:SetActorEnableCollision(false) end)
     a:K2_AttachToComponent(p.VRReplicatedCamera, FName("None"), 2, 2, 1, false)
@@ -1455,7 +1839,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true else log("crosshair failed: " .. tostring(a)) end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.0", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.1", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -1934,6 +2318,8 @@ local function loadSettings()
         if v then SET.fov = math.max(FOV_MIN, math.min(FOV_MAX, tonumber(v))) end
         local a = line:match("^arms=(%a+)")
         if a == "classic" or a == "new" then SET.arms = a end
+        local gz = line:match("^gunz=(-?%d+)")
+        if gz then SET.gunz = math.max(-10, math.min(15, tonumber(gz))) end
     end
     f:close()
     if SET.fov then log("fov " .. SET.fov) end
@@ -1944,14 +2330,15 @@ local function saveSettings()
     if not f then log("couldn't save settings") return end
     f:write("fov=" .. tostring(SET.fov or 90) .. "\n")
     f:write("arms=" .. (SET.arms or "new") .. "\n")
+    f:write("gunz=" .. tostring(SET.gunz or 0) .. "\n")
     f:close()
 end
 
 local PM = { page = nil, items = {}, hover = nil, open = false }
 local PM_D = 12.0
-local GRAY = { R = 150, G = 150, B = 150, A = 255 }
+local GRAY = { R = 255, G = 255, B = 255, A = 255 }
 local WHITE = { R = 245, G = 245, B = 245, A = 255 }
-local HOT = { R = 255, G = 214, B = 90, A = 255 }
+local HOT = { R = 255, G = 255, B = 255, A = 255 }
 
 local function curFov(p)
     local f = 90.0
@@ -1975,6 +2362,8 @@ local function pmClear()
 end
 
 local function pmAdd(p, text, y, z, size, id)
+    local k = math.tan(math.rad(curFov(p) * 0.5))
+    y, z, size = y * k, z * k, size * k
     local ok, a = pcall(spawnText, p, text, size, id and GRAY or WHITE, 1, 1)
     if not ok or not valid(a) then return end
     pcall(function() a.RootComponent:K2_SetRelativeLocationAndRotation({ X = PM_D, Y = y, Z = z }, { Pitch = 0.0, Yaw = 180.0, Roll = 0.0 }, false, {}, true) end)
@@ -1995,9 +2384,13 @@ local function pmBuild(p, page)
         pmAdd(p, "<", -1.1, 0.2, 0.42, "fovdown")
         pmAdd(p, tostring(f), 0.0, 0.2, 0.42, nil)
         pmAdd(p, ">", 1.1, 0.2, 0.42, "fovup")
-        pmAdd(p, "pistol arms", 0.0, -0.45, 0.3, nil)
+        pmAdd(p, "gun arms", 0.0, -0.45, 0.3, nil)
         pmAdd(p, SET.arms == "classic" and "< classic >" or "< new >", 0.0, -0.95, 0.36, "arms")
-        pmAdd(p, "back", 0.0, -1.7, 0.36, "back")
+        pmAdd(p, "gun distance", 0.0, -1.55, 0.3, nil)
+        pmAdd(p, "<", -1.1, -2.05, 0.42, "gzdown")
+        pmAdd(p, tostring(SET.gunz or 0), 0.0, -2.05, 0.42, nil)
+        pmAdd(p, ">", 1.1, -2.05, 0.42, "gzup")
+        pmAdd(p, "back", 0.0, -2.8, 0.36, "back")
     end
 end
 
@@ -2061,7 +2454,11 @@ local function pmClick(p)
         SET.arms = SET.arms == "classic" and "new" or "classic"
         pcall(saveSettings)
         pmBuild(p, "settings")
-        log("pistol arms " .. SET.arms)
+        log("gun arms " .. SET.arms)
+    elseif it.id == "gzdown" or it.id == "gzup" then
+        SET.gunz = math.max(-10, math.min(15, (SET.gunz or 0) + (it.id == "gzup" and 1 or -1)))
+        pcall(saveSettings)
+        pmBuild(p, "settings")
     end
     return true
 end
