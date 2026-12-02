@@ -743,7 +743,43 @@ local mapErr = false
 local boardErr = false
 
 local ADS_FOV_DROP = 18.0
-local SET = { fov = nil, loaded = false }
+local SET = { fov = nil, recoil = 100, loaded = false }
+local RC = { base = {}, wrote = {}, err = false }
+
+local function vecOf(v)
+    if not v then return nil end
+    local ok, t = pcall(function() return { X = v.X, Y = v.Y, Z = v.Z } end)
+    if ok and type(t.X) == "number" then return t end
+    return nil
+end
+
+local function sameVec(a, b)
+    return a and b and math.abs(a.X - b.X) < 0.01 and math.abs(a.Y - b.Y) < 0.01 and math.abs(a.Z - b.Z) < 0.01
+end
+
+local function applyRecoil(gun)
+    local gt = get(gun, "GunToolsReference")
+    if not gt then return end
+    local m = (SET.recoil or 100) / 100.0
+    local k = key(gun)
+    RC.base[k] = RC.base[k] or {}
+    RC.wrote[k] = RC.wrote[k] or {}
+    for _, n in ipairs({ "MaxRecoilTranslation", "MaxRecoilRotation" }) do
+        local now = vecOf(gt[n])
+        if now then
+            if not sameVec(now, RC.wrote[k][n]) then RC.base[k][n] = now end
+            local b = RC.base[k][n]
+            local want = { X = b.X * m, Y = b.Y * m, Z = b.Z * m }
+            if not sameVec(now, want) then
+                gt[n] = want
+                local back = vecOf(gt[n])
+                RC.wrote[k][n] = back or want
+            else
+                RC.wrote[k][n] = now
+            end
+        end
+    end
+end
 local ads = { amt = 0.0, goal = nil, ref = nil, refFor = nil, fov = nil, fovSet = nil, err = false }
 local placeHudLater = nil
 
@@ -894,6 +930,8 @@ local function tick(p, dt)
 
     if valid(current) then
         local okC, eC = xpcall(converge, debug.traceback, p, current, fr)
+        local okR, eR = pcall(applyRecoil, current)
+        if not okR and not RC.err then RC.err = true log("recoil setting failed: " .. tostring(eR)) end
         if not okC and not convergeErr then convergeErr = true log("aim converge failed: " .. tostring(eC):gsub("\n", " | ")) end
     end
 
@@ -1041,13 +1079,14 @@ end
 
 local DOT = { core = 0.0085, rim = 0.0145, d = 12.0 }
 
-local function spawnDot(p, color)
+local function spawnDot(p, color, shape)
     local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
     local t = { Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 }, Translation = { X = 0.0, Y = 0.0, Z = 0.0 }, Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 } }
-    local mesh = StaticFindObject("/Engine/BasicShapes/Sphere.Sphere")
+    local sp = shape or "Sphere"
+    local mesh = StaticFindObject("/Engine/BasicShapes/" .. sp .. "." .. sp)
     if not valid(mesh) then
-        pcall(function() LoadAsset("/Engine/BasicShapes/Sphere") end)
-        mesh = StaticFindObject("/Engine/BasicShapes/Sphere.Sphere")
+        pcall(function() LoadAsset("/Engine/BasicShapes/" .. sp) end)
+        mesh = StaticFindObject("/Engine/BasicShapes/" .. sp .. "." .. sp)
     end
     local mat = StaticFindObject("/Engine/EngineMaterials/GizmoMaterial.GizmoMaterial")
     if not valid(mat) then
@@ -1146,7 +1185,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.2", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.3", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -1540,7 +1579,13 @@ local function wheel(pc, keyName)
     return ok and v == true
 end
 
+local toastTick = nil
+
 mapTick = function(p, pc)
+    if toastTick then
+        local okT, eT = pcall(toastTick, p)
+        if not okT and not hud.toastErr then hud.toastErr = true log("update popup failed: " .. tostring(eT)) end
+    end
     if not maps.open or not valid(pc) then return end
     local step = 0
     if wheel(pc, "MouseScrollUp") then step = step - 1 end
@@ -1607,6 +1652,109 @@ local function modDir()
     return "ue4ss\\Mods\\FlatLoadout"
 end
 
+local TOAST = { next = 0.0, shown = {}, parts = nil, t0 = 0.0 }
+
+local function readAll(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local s = f:read("a")
+    f:close()
+    return s
+end
+
+local function verNewer(a, b)
+    local x, y = {}, {}
+    for n in a:gmatch("%d+") do x[#x + 1] = tonumber(n) end
+    for n in b:gmatch("%d+") do y[#y + 1] = tonumber(n) end
+    for i = 1, math.max(#x, #y) do
+        local m, n = x[i] or 0, y[i] or 0
+        if m ~= n then return m > n end
+    end
+    return false
+end
+
+local function toastClear()
+    if TOAST.parts then
+        for _, it in ipairs(TOAST.parts) do
+            if valid(it.a) then pcall(function() it.a:K2_DestroyActor() end) end
+        end
+    end
+    TOAST.parts = nil
+end
+
+local function toastShow(p, ver)
+    toastClear()
+    local fov = hudFov(p)
+    local d = 12.0
+    local hw = d * math.tan(math.rad(fov * 0.5))
+    local hh = hw * 9.0 / 16.0
+    local w, h = hw * 0.44, hw * 0.115
+    local bar = hw * 0.012
+    local parts = {}
+    local function add(a, y, z, x, sy, sz)
+        if valid(a) then parts[#parts + 1] = { a = a, y = y, z = z, x = x, sy = sy, sz = sz } end
+    end
+    local okP, panel = pcall(spawnDot, p, { R = 0.007, G = 0.006, B = 0.006, A = 1.0 }, "Cube")
+    if okP then add(panel, 0.0, 0.0, d + 0.04, w / 100.0, h / 100.0) end
+    local okA, accent = pcall(spawnDot, p, { R = 0.8, G = 0.06, B = 0.03, A = 1.0 }, "Cube")
+    if okA then add(accent, -w * 0.5 + bar * 0.5, 0.0, d + 0.02, bar / 100.0, h / 100.0) end
+    local left = -w * 0.5 + bar + hw * 0.03
+    local okT, title = pcall(spawnText, p, "new update out now!", hw * 0.033, { R = 245, G = 245, B = 245, A = 255 }, 0, 1)
+    if okT then add(title, left, h * 0.17, d, nil, nil) end
+    local okS, sub = pcall(spawnText, p, ver .. " is ready, grab it in the launcher", hw * 0.021, { R = 170, G = 165, B = 160, A = 255 }, 0, 1)
+    if okS then add(sub, left, -h * 0.24, d, nil, nil) end
+    TOAST.parts = parts
+    TOAST.t0 = os.clock()
+    TOAST.cy = hw * 0.965 - w * 0.5
+    TOAST.cz = hh * 0.9 - h * 0.5
+    TOAST.off = hw + w * 0.5 + hw * 0.03
+    for _, it in ipairs(parts) do
+        if it.sy then pcall(function() it.a.RootComponent:SetRelativeScale3D({ X = 0.0006, Y = it.sy, Z = it.sz }) end) end
+    end
+    log("update popup for " .. ver)
+end
+
+local function toastMove()
+    local t = os.clock() - TOAST.t0
+    local e
+    if t < 0.4 then
+        local u = 1.0 - t / 0.4
+        e = 1.0 - u * u * u
+    elseif t < 5.5 then
+        e = 1.0
+    elseif t < 5.9 then
+        local u = (t - 5.5) / 0.4
+        e = 1.0 - u * u * u
+    else
+        toastClear()
+        return
+    end
+    local y0 = TOAST.cy + (TOAST.off - TOAST.cy) * (1.0 - e)
+    local face = { Pitch = 0.0, Yaw = 180.0, Roll = 0.0 }
+    for _, it in ipairs(TOAST.parts) do
+        if valid(it.a) then
+            pcall(function() it.a.RootComponent:K2_SetRelativeLocationAndRotation({ X = it.x, Y = y0 + it.y, Z = TOAST.cz + it.z }, face, false, {}, true) end)
+        end
+    end
+end
+
+toastTick = function(p)
+    if TOAST.parts then toastMove() end
+    local now = os.clock()
+    if now < TOAST.next then return end
+    TOAST.next = now + 10.0
+    local remote = readAll(modDir() .. "\\remote.txt")
+    if not remote then return end
+    local rv = remote:match("version=([%d%.]+)")
+    if not rv or TOAST.shown[rv] then return end
+    local mine = (readAll(modDir() .. "\\version.txt") or ""):match("([%d%.]+)")
+    if not mine then return end
+    if verNewer(rv, mine) then
+        TOAST.shown[rv] = true
+        toastShow(p, rv)
+    end
+end
+
 local PMX = (function()
 
 local FOV_MIN, FOV_MAX = 60, 120
@@ -1623,6 +1771,8 @@ local function loadSettings()
     for line in f:lines() do
         local v = line:match("^fov=(%d+)")
         if v then SET.fov = math.max(FOV_MIN, math.min(FOV_MAX, tonumber(v))) end
+        local r = line:match("^recoil=(%d+)")
+        if r then SET.recoil = math.max(0, math.min(200, tonumber(r))) end
     end
     f:close()
     if SET.fov then log("fov " .. SET.fov) end
@@ -1631,7 +1781,8 @@ end
 local function saveSettings()
     local f = io.open(settingsPath(), "w")
     if not f then log("couldn't save settings") return end
-    f:write("fov=" .. tostring(SET.fov or 90) .. "\n")
+    if SET.fov then f:write("fov=" .. tostring(SET.fov) .. "\n") end
+    f:write("recoil=" .. tostring(SET.recoil or 100) .. "\n")
     f:close()
 end
 
@@ -1685,7 +1836,12 @@ local function pmBuild(p, page)
         pmAdd(p, "<", -1.1, 0.2, 0.42, "fovdown")
         pmAdd(p, tostring(f), 0.0, 0.2, 0.42, nil)
         pmAdd(p, ">", 1.1, 0.2, 0.42, "fovup")
-        pmAdd(p, "back", 0.0, -0.6, 0.36, "back")
+        local rc = SET.recoil or 100
+        pmAdd(p, "recoil", 0.0, -0.45, 0.3, nil)
+        pmAdd(p, "<", -1.1, -1.0, 0.42, "rcdown")
+        pmAdd(p, rc == 0 and "off" or (tostring(rc) .. "%"), 0.0, -1.0, 0.42, nil)
+        pmAdd(p, ">", 1.1, -1.0, 0.42, "rcup")
+        pmAdd(p, "back", 0.0, -1.75, 0.36, "back")
     end
 end
 
@@ -1736,6 +1892,11 @@ local function pmClick(p)
         pmBuild(p, "settings")
     elseif it.id == "back" then
         pmBuild(p, "main")
+    elseif it.id == "rcdown" or it.id == "rcup" then
+        SET.recoil = math.max(0, math.min(200, (SET.recoil or 100) + (it.id == "rcup" and 25 or -25)))
+        pcall(saveSettings)
+        pmBuild(p, "settings")
+        log("recoil set to " .. SET.recoil)
     elseif it.id == "fovdown" or it.id == "fovup" then
         local f = SET.fov or math.floor(curFov(p) + 0.5)
         f = f + (it.id == "fovup" and 5 or -5)
