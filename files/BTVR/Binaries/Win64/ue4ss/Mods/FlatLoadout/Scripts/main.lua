@@ -1185,7 +1185,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.4", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.5", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -2026,12 +2026,19 @@ LoopAsync(500, function()
     return false
 end)
 
-local keys = { Key.ONE, Key.TWO, Key.THREE, Key.FOUR, Key.FIVE, Key.SIX, Key.SEVEN, Key.EIGHT, Key.NINE }
-for i, k in ipairs(keys) do
-    RegisterKeyBind(k, function() now(function() equip(i) end) end)
+local function bindAny(k, fn)
+    RegisterKeyBind(k, fn)
+    pcall(function() RegisterKeyBind(k, { ModifierKey.SHIFT }, fn) end)
+    pcall(function() RegisterKeyBind(k, { ModifierKey.CONTROL }, fn) end)
+    pcall(function() RegisterKeyBind(k, { ModifierKey.SHIFT, ModifierKey.CONTROL }, fn) end)
 end
 
-RegisterKeyBind(Key.TAB, function()
+local keys = { Key.ONE, Key.TWO, Key.THREE, Key.FOUR, Key.FIVE, Key.SIX, Key.SEVEN, Key.EIGHT, Key.NINE }
+for i, k in ipairs(keys) do
+    bindAny(k, function() now(function() equip(i) end) end)
+end
+
+bindAny(Key.TAB, function()
     now(function()
         local p = pawn()
         if not p then return end
@@ -2070,6 +2077,7 @@ RegisterKeyBind(Key.ZERO, function()
 end)
 
 RegisterKeyBind(Key.C, function() crouchToggle = not crouchToggle end)
+pcall(function() RegisterKeyBind(Key.C, { ModifierKey.SHIFT }, function() crouchToggle = not crouchToggle end) end)
 
 local BOMB = { path = "/Game/VRExpansion/Guns/BT_MeleeWeapons/WendigoWeapons/BP_PhysPipeBomb", last = -10.0, missing = false, err = false }
 
@@ -2119,6 +2127,31 @@ local function throwBomb(p)
     local m = a.StaticMeshComponent
     local v = { X = 0.0, Y = 0.0, Z = 0.0 }
     pcall(function() v = p:GetVelocity() end)
+    local skip = {}
+    local held = { current, get(p, "RighthndGrippedactor"), get(p, "LefthndGrippedactor"), get(p, "GraspingHandRight"), get(p, "GraspingHandLeft") }
+    for _, h in ipairs(held) do
+        if valid(h) then
+            pcall(function() m:IgnoreActorWhenMoving(h, true) end)
+            for _, c in ipairs({ h.RootComponent, get(h, "RootPhysics"), get(h, "SkeletalMeshComponent") }) do
+                if valid(c) then
+                    local okc, ch = pcall(function() return c:GetCollisionObjectType() end)
+                    if okc and type(ch) == "number" then skip[ch] = true end
+                end
+            end
+        end
+    end
+    local saved = {}
+    for ch in pairs(skip) do
+        local okr, r = pcall(function() return m:GetCollisionResponseToChannel(ch) end)
+        if okr and type(r) == "number" then
+            saved[ch] = r
+            pcall(function() m:SetCollisionResponseToChannel(ch, 0) end)
+        end
+    end
+    later(180, function()
+        if not valid(m) then return end
+        for ch, r in pairs(saved) do pcall(function() m:SetCollisionResponseToChannel(ch, r) end) end
+    end)
     pcall(function() m:SetSimulatePhysics(true) end)
     pcall(function() m:SetPhysicsLinearVelocity({ X = f.X * 1350 + u.X * 260 + v.X, Y = f.Y * 1350 + u.Y * 260 + v.Y, Z = f.Z * 1350 + u.Z * 260 + v.Z }, false, FName("None")) end)
     pcall(function() m:SetPhysicsAngularVelocityInDegrees({ X = math.random(-400, 400), Y = math.random(200, 700), Z = math.random(-300, 300) }, false, FName("None")) end)
@@ -2134,7 +2167,7 @@ local function throwBomb(p)
     log("threw a pipe bomb")
 end
 
-RegisterKeyBind(Key.G, function()
+bindAny(Key.G, function()
     now(function()
         local p = pawn()
         if not p then return end
