@@ -1185,7 +1185,7 @@ local function ensureHud(p)
         if ok then hud.dot = a fresh = true end
     end
     if not valid(hud.tag) then
-        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.3", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
+        local ok, a = pcall(spawnText, p, "flat-screen-bloodtrail-1.1.4", 0.16, { R = 210, G = 210, B = 210, A = 255 }, 0, 3)
         if ok then hud.tag = a fresh = true else log("version text failed: " .. tostring(a)) end
     end
     if fresh then pcall(placeHud, p) log("hud placed") end
@@ -1652,7 +1652,8 @@ local function modDir()
     return "ue4ss\\Mods\\FlatLoadout"
 end
 
-local TOAST = { next = 0.0, shown = {}, parts = nil, t0 = 0.0 }
+do
+local TOAST = { next = 0.0, shown = {}, parts = nil, t0 = 0.0, probeAt = 20.0, probe = nil, any = false }
 
 local function readAll(path)
     local f = io.open(path, "r")
@@ -1699,9 +1700,10 @@ local function toastShow(p, ver)
     local okA, accent = pcall(spawnDot, p, { R = 0.8, G = 0.06, B = 0.03, A = 1.0 }, "Cube")
     if okA then add(accent, -w * 0.5 + bar * 0.5, 0.0, d + 0.02, bar / 100.0, h / 100.0) end
     local left = -w * 0.5 + bar + hw * 0.03
-    local okT, title = pcall(spawnText, p, "new update out now!", hw * 0.033, { R = 245, G = 245, B = 245, A = 255 }, 0, 1)
+    local okT, title = pcall(spawnText, p, "new update out now!", hw * 0.033, { R = 255, G = 255, B = 255, A = 255 }, 0, 1)
     if okT then add(title, left, h * 0.17, d, nil, nil) end
-    local okS, sub = pcall(spawnText, p, ver .. " is ready, grab it in the launcher", hw * 0.021, { R = 170, G = 165, B = 160, A = 255 }, 0, 1)
+    local line = ver and (ver .. " is ready, grab it in the launcher") or "open the launcher to grab it"
+    local okS, sub = pcall(spawnText, p, line, hw * 0.021, { R = 255, G = 255, B = 255, A = 255 }, 0, 1)
     if okS then add(sub, left, -h * 0.24, d, nil, nil) end
     TOAST.parts = parts
     TOAST.t0 = os.clock()
@@ -1711,7 +1713,7 @@ local function toastShow(p, ver)
     for _, it in ipairs(parts) do
         if it.sy then pcall(function() it.a.RootComponent:SetRelativeScale3D({ X = 0.0006, Y = it.sy, Z = it.sz }) end) end
     end
-    log("update popup for " .. ver)
+    log("update popup for " .. (ver or "a new version"))
 end
 
 local function toastMove()
@@ -1738,21 +1740,69 @@ local function toastMove()
     end
 end
 
+local FLAGS = "https://raw.githubusercontent.com/52nmhzf8jc/bloodtrail-fps/main/flags/after-"
+
+local function dynTextures()
+    local seen = {}
+    for _, t in ipairs(FindAllOf("Texture2DDynamic") or {}) do
+        local ok, a = pcall(function() return t:GetAddress() end)
+        if ok and a then seen[a] = true end
+    end
+    return seen
+end
+
+local function probeTick(p, now, mine)
+    local pr = TOAST.probe
+    if pr then
+        if now < pr.check then return end
+        pr.check = now + 1.0
+        for a in pairs(dynTextures()) do
+            if not pr.before[a] then
+                TOAST.probe = nil
+                TOAST.any = true
+                toastShow(p, nil)
+                return
+            end
+        end
+        if now > pr.giveUp then
+            TOAST.probe = nil
+            TOAST.probeAt = now + 120.0
+        end
+        return
+    end
+    if now < TOAST.probeAt then return end
+    local dl = StaticFindObject("/Script/UMG.Default__AsyncTaskDownloadImage")
+    if not valid(dl) then TOAST.probeAt = now + 600.0 return end
+    local before = dynTextures()
+    local url = FLAGS .. mine .. ".png?fresh=" .. tostring(os.time())
+    local ok = pcall(function() dl:DownloadImage(url) end)
+    if not ok then TOAST.probeAt = now + 600.0 return end
+    TOAST.probe = { before = before, check = now + 1.0, giveUp = now + 20.0 }
+end
+
 toastTick = function(p)
     if TOAST.parts then toastMove() end
+    if TOAST.any then return end
     local now = os.clock()
+    if now >= TOAST.next then
+        TOAST.mine = (readAll(modDir() .. "\\version.txt") or ""):match("([%d%.]+)")
+    end
+    local mine = TOAST.mine
+    if not mine then TOAST.next = now + 10.0 return end
+    if TOAST.probe or now >= TOAST.probeAt then probeTick(p, now, mine) end
     if now < TOAST.next then return end
     TOAST.next = now + 10.0
     local remote = readAll(modDir() .. "\\remote.txt")
     if not remote then return end
     local rv = remote:match("version=([%d%.]+)")
     if not rv or TOAST.shown[rv] then return end
-    local mine = (readAll(modDir() .. "\\version.txt") or ""):match("([%d%.]+)")
-    if not mine then return end
     if verNewer(rv, mine) then
         TOAST.shown[rv] = true
+        TOAST.any = true
+        TOAST.probe = nil
         toastShow(p, rv)
     end
+end
 end
 
 local PMX = (function()
